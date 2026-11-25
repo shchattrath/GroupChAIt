@@ -19,12 +19,15 @@ public sealed partial class MainPage : Page
         }
 
         SectionTitle.Text = section;
+        RoomPanel.Visibility =
+          section == "Room" ? Microsoft.UI.Xaml.Visibility.Visible :
+          Microsoft.UI.Xaml.Visibility.Collapsed;
         ProfilesPanel.Visibility =
           section == "Agents" ? Microsoft.UI.Xaml.Visibility.Visible :
           Microsoft.UI.Xaml.Visibility.Collapsed;
         PlaceholderPanel.Visibility =
-          section == "Agents" ? Microsoft.UI.Xaml.Visibility.Collapsed :
-          Microsoft.UI.Xaml.Visibility.Visible;
+          section == "Health" ? Microsoft.UI.Xaml.Visibility.Visible :
+          Microsoft.UI.Xaml.Visibility.Collapsed;
         SectionDescription.Text = section switch
         {
             "Agents" => "Saved agent identities, prompts, and generated connection configs will live here.",

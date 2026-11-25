@@ -16,6 +16,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
 
   public ProfileConnectionRegistry Connections { get; } = new();
   public RoomEventNotifier RoomChanged { get; } = new();
+  public bool IsReady { get; private set; }
 
   public async Task StartAsync(CancellationToken cancellationToken = default)
   {
@@ -56,16 +57,72 @@ internal sealed class LocalAppHost : IAsyncDisposable
     _runTask = Task.Run(
       () => host.RunAsync(_stop.Token),
       CancellationToken.None);
+    IsReady = true;
   }
 
   public bool RevokeProfile(string profileId)
   {
-    return Connections.Revoke(profileId);
+    var revoked = Connections.Revoke(profileId);
+    if (revoked)
+    {
+      RoomChanged.Pulse();
+    }
+
+    return revoked;
+  }
+
+  public Task<IReadOnlyList<RoomEvent>> ListRecentAsync(
+    int limit = 100,
+    CancellationToken cancellationToken = default)
+  {
+    return _rooms.ListRecentAsync(limit, cancellationToken);
+  }
+
+  public async Task<RoomSendResult> SendHumanAsync(
+    string kind,
+    string body,
+    IReadOnlyList<string> targetProfileIds,
+    string? replyToEventId = null,
+    CancellationToken cancellationToken = default)
+  {
+    if (!IsReady)
+    {
+      throw new InvalidOperationException("The local room host is not ready.");
+    }
+
+    var joined = Connections.GetJoinedConnections()
+      .ToDictionary(item => item.Profile.Id, StringComparer.Ordinal);
+    var targets = targetProfileIds
+      .Select(targetId =>
+        joined.TryGetValue(targetId, out var connection)
+          ? new RoomTargetInput(
+            connection.Profile.Id,
+            connection.Profile.DisplayName,
+            connection.Profile.Accent)
+          : throw new InvalidOperationException(
+            $"Target profile '{targetId}' is not connected."))
+      .ToArray();
+    var sent = await _rooms.SendAsync(
+      new RoomSendInput(
+        Guid.NewGuid().ToString("N"),
+        "human",
+        null,
+        "You",
+        "#7B68EE",
+        null,
+        kind,
+        body,
+        replyToEventId,
+        targets),
+      cancellationToken);
+    RoomChanged.Pulse();
+    return sent;
   }
 
   public async ValueTask DisposeAsync()
   {
     _stop.Cancel();
+    IsReady = false;
 
     if (_runTask is not null)
     {

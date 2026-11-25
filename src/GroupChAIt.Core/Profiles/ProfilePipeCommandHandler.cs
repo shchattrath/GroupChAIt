@@ -192,11 +192,20 @@ public sealed class ProfilePipeCommandHandler(
     }
 
     var read = await ReadWhenAvailableAsync(
+      connection,
       state.Profile.Id,
       afterCursor,
       limit,
       TimeSpan.FromSeconds(waitSeconds),
       cancellationToken);
+    if (!connections.IsJoined(connection))
+    {
+      return Error(
+        command,
+        RoomErrorCodes.EpochClosed,
+        "The profile token was revoked while the room read was waiting.");
+    }
+
     var roster = connections.GetJoinedConnections()
       .Select(state => new
       {
@@ -226,6 +235,7 @@ public sealed class ProfilePipeCommandHandler(
   }
 
   private async Task<RoomReadResult> ReadWhenAvailableAsync(
+    PipeConnectionInfo connection,
     string profileId,
     long afterCursor,
     int limit,
@@ -245,6 +255,11 @@ public sealed class ProfilePipeCommandHandler(
       if (result.Events.Count > 0 ||
           result.Pending.Count > 0 ||
           timeout == TimeSpan.Zero)
+      {
+        return result;
+      }
+
+      if (!connections.IsJoined(connection))
       {
         return result;
       }

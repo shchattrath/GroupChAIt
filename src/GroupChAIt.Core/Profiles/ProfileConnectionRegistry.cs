@@ -10,6 +10,8 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
   private readonly Dictionary<string, string> _profileConnections =
     new(StringComparer.Ordinal);
 
+  public event EventHandler? Changed;
+
   public bool TryReserve(
     AgentProfile profile,
     PipeConnectionInfo connection)
@@ -42,6 +44,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     string? status,
     long initialCursor)
   {
+    bool changed;
     lock (_gate)
     {
       if (!_connections.TryGetValue(connection.ConnectionId, out var state))
@@ -49,6 +52,9 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
         return false;
       }
 
+      changed = !state.Joined ||
+        state.Cwd != cwd ||
+        state.Status != status;
       _connections[connection.ConnectionId] =
         state with
         {
@@ -58,8 +64,14 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
           JoinedAt = DateTimeOffset.UtcNow,
           InitialCursor = initialCursor
         };
-      return true;
     }
+
+    if (changed)
+    {
+      Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    return true;
   }
 
   public bool TryUpdate(
@@ -67,6 +79,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     string? cwd,
     string? status)
   {
+    bool changed;
     lock (_gate)
     {
       if (!_connections.TryGetValue(connection.ConnectionId, out var state) ||
@@ -75,14 +88,22 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
         return false;
       }
 
+      changed = (cwd is not null && cwd != state.Cwd) ||
+        (status is not null && status != state.Status);
       _connections[connection.ConnectionId] =
         state with
         {
           Cwd = cwd ?? state.Cwd,
           Status = status ?? state.Status
         };
-      return true;
     }
+
+    if (changed)
+    {
+      Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    return true;
   }
 
   public AgentProfile? GetProfile(PipeConnectionInfo connection)
@@ -125,6 +146,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
 
   public bool Revoke(string profileId)
   {
+    var changed = false;
     lock (_gate)
     {
       if (!_profileConnections.Remove(profileId, out var connectionId))
@@ -133,8 +155,15 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
       }
 
       _connections.Remove(connectionId);
-      return true;
+      changed = true;
     }
+
+    if (changed)
+    {
+      Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    return changed;
   }
 
   public void OnConnected(PipeConnectionInfo connection)
@@ -143,6 +172,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
 
   public void OnDisconnected(PipeConnectionInfo connection)
   {
+    bool changed;
     lock (_gate)
     {
       if (!_connections.Remove(connection.ConnectionId, out var state))
@@ -151,6 +181,12 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
       }
 
       _profileConnections.Remove(state.Profile.Id);
+      changed = true;
+    }
+
+    if (changed)
+    {
+      Changed?.Invoke(this, EventArgs.Empty);
     }
   }
 

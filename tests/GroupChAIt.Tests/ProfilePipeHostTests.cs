@@ -362,6 +362,40 @@ public sealed class ProfilePipeHostTests
   }
 
   [Fact]
+  public async Task Revoking_a_waiting_profile_interrupts_the_read()
+  {
+    var scope = await ProfileScope.CreateAsync();
+    try
+    {
+      var target = await ConnectAsync(scope, "Reviewer");
+      var waiting = scope.Handler.HandleAsync(
+        target.Connection,
+        Command(
+          "groupchait_read",
+          new
+          {
+            afterCursor = target.InitialCursor,
+            limit = 50,
+            waitSeconds = 25
+          }),
+        CancellationToken.None);
+
+      await Task.Delay(100);
+      scope.Connections.Revoke(target.Profile.Id);
+      scope.Notifier.Pulse();
+
+      var read = await waiting;
+
+      Assert.False(read.Succeeded);
+      Assert.Equal(RoomErrorCodes.EpochClosed, read.ErrorCode);
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
+  [Fact]
   public async Task Send_rejects_an_offline_target()
   {
     var scope = await ProfileScope.CreateAsync();
