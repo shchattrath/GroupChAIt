@@ -1,0 +1,62 @@
+namespace GroupChAIt.Core.Rooms;
+
+public static class RoomEventKinds
+{
+  public const string Message = "message";
+  public const string Ping = "ping";
+}
+
+public sealed record RoomTarget(
+  string ProfileId,
+  string Name,
+  string Accent,
+  DateTimeOffset? DeliveredAt,
+  DateTimeOffset? AcknowledgedAt,
+  string? AcknowledgmentNote);
+
+public sealed record RoomEvent(
+  long Cursor,
+  string EventId,
+  string AuthorKind,
+  string? AuthorProfileId,
+  string AuthorName,
+  string AuthorAccent,
+  string? AuthorCwd,
+  string Kind,
+  string Body,
+  string? ReplyToEventId,
+  DateTimeOffset CreatedAt,
+  IReadOnlyList<RoomTarget> Targets);
+
+public sealed record RoomReadResult(
+  IReadOnlyList<RoomEvent> Events,
+  IReadOnlyList<RoomEvent> Pending,
+  long NextCursor);
+
+public sealed record RoomSendResult(
+  string EventId,
+  long Cursor,
+  bool Duplicate);
+
+public sealed record RoomAckResult(
+  string EventId,
+  string ProfileId,
+  DateTimeOffset AcknowledgedAt,
+  bool Duplicate);
+
+public sealed record RoomTargetInput(
+  string ProfileId,
+  string Name,
+  string Accent);
+
+public sealed record RoomSendInput(
+  string ClientMessageId,
+  string AuthorKind,
+  string? AuthorProfileId,
+  string AuthorName,
+  string AuthorAccent,
+  string? AuthorCwd,
+  string Kind,
+  string Body,
+  string? ReplyToEventId,
+  IReadOnlyList<RoomTargetInput> Targets);
