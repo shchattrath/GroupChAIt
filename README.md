@@ -27,15 +27,12 @@ dotnet run --project src\GroupChAIt.App
 The application is unpackaged for local development. No installer or release
 packaging is part of the current milestone.
 
-## Copilot MCP transport spike
+## Copilot MCP connection
 
-The current development host is enabled only when `GROUPCHAIT_SPIKE_TOKEN` is set.
-This temporary mode proves the Copilot CLI MCP handshake and will be replaced by
-the profile/SQLite host.
-
-Start the app with the same non-empty token supplied to the bridge config's
-`GROUPCHAIT_PROFILE_TOKEN` environment variable. The bridge executable is copied
-beside the app output during the build.
+Create or regenerate an agent profile in the app. GroupChAIt stores only the
+token hash, writes a per-profile Copilot MCP config under `%LOCALAPPDATA%`,
+and starts the local named-pipe host with the app. The bridge executable is
+copied beside the app output during the build.
 
 Copilot uses a local MCP config with this shape:
 

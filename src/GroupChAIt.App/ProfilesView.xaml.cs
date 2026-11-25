@@ -102,6 +102,7 @@ public sealed partial class ProfilesView : UserControl
     {
       var profileId = _editingProfile!.Profile.Id;
       await _repository.DeleteAsync(profileId);
+      RevokeLiveConnection(profileId);
       _configWriter.Delete(profileId);
       await ReloadProfilesAsync();
       ResetEditor();
@@ -128,6 +129,7 @@ public sealed partial class ProfilesView : UserControl
           "That profile no longer exists. Select another profile.");
       }
 
+      RevokeLiveConnection(profileId);
       var connection = await WriteConfigAsync(profileId, token);
       ShowConnection(connection);
       ShowSuccess(
@@ -236,6 +238,14 @@ public sealed partial class ProfilesView : UserControl
     var configExists = File.Exists(connection.ConfigPath);
     CopyPathButton.IsEnabled = configExists;
     CopyCommandButton.IsEnabled = configExists;
+  }
+
+  private static void RevokeLiveConnection(string profileId)
+  {
+    if (Application.Current is App app)
+    {
+      app.LocalHost?.RevokeProfile(profileId);
+    }
   }
 
   private void CopyText(string text, string successMessage)

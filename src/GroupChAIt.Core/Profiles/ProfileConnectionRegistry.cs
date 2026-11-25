@@ -106,6 +106,20 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     }
   }
 
+  public bool Revoke(string profileId)
+  {
+    lock (_gate)
+    {
+      if (!_profileConnections.Remove(profileId, out var connectionId))
+      {
+        return false;
+      }
+
+      _connections.Remove(connectionId);
+      return true;
+    }
+  }
+
   public void OnConnected(PipeConnectionInfo connection)
   {
   }

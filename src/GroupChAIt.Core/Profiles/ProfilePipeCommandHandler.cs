@@ -39,8 +39,8 @@ public sealed class ProfilePipeCommandHandler(
     {
       return Error(
         command,
-        RoomErrorCodes.NotJoined,
-        "The bridge connection is no longer registered.");
+        RoomErrorCodes.EpochClosed,
+        "The profile token was revoked or the bridge connection closed.");
     }
 
     if (!TryReadString(command.Payload, "cwd", required: true, out var cwd) ||

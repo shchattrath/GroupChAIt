@@ -192,6 +192,46 @@ public sealed class ProfilePipeHostTests
     }
   }
 
+  [Fact]
+  public async Task Revoking_a_profile_closes_its_live_room_epoch()
+  {
+    var scope = await ProfileScope.CreateAsync();
+    try
+    {
+      var created = await scope.Repository.CreateAsync(
+        new ProfileInput("Architect", "#29C7D8", "Prompt."));
+      var handshake = new ProfileBridgeHandshakeValidator(
+        scope.Repository,
+        scope.Connections);
+      var accepted = await handshake.ValidateAsync(
+        new BridgeHandshake(
+          GroupChAItProtocol.Version,
+          "copilot-cli",
+          "1.0.0",
+          null,
+          created.RawToken),
+        CancellationToken.None);
+      var connection = new PipeConnectionInfo(
+        accepted.ConnectionId!,
+        "copilot-cli",
+        "1.0.0",
+        null);
+
+      Assert.True(scope.Connections.Revoke(created.Profile.Id));
+
+      var read = await scope.Handler.HandleAsync(
+        connection,
+        Command("groupchait_read", new { }),
+        CancellationToken.None);
+      Assert.False(read.Succeeded);
+      Assert.Equal(RoomErrorCodes.EpochClosed, read.ErrorCode);
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
   private static PipeCommand Command(string name, object payload)
   {
     return new(
