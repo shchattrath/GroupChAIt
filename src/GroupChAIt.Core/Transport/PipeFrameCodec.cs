@@ -1,0 +1,85 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using GroupChAIt.Core.Protocol;
+
+namespace GroupChAIt.Core.Transport;
+
+public static class PipeFrameCodec
+{
+  private static readonly JsonSerializerOptions JsonOptions = new(
+    JsonSerializerDefaults.Web);
+
+  public static async Task WriteAsync<T>(
+    Stream stream,
+    T value,
+    CancellationToken cancellationToken)
+  {
+    var body = JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
+
+    if (body.Length > GroupChAItProtocol.MaximumFrameBytes)
+    {
+      throw new PipeProtocolException(
+        RoomErrorCodes.TooLarge,
+        $"Pipe frame exceeds {GroupChAItProtocol.MaximumFrameBytes} bytes.");
+    }
+
+    var lengthPrefix = new byte[sizeof(int)];
+    BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, body.Length);
+    await stream.WriteAsync(lengthPrefix, cancellationToken);
+    await stream.WriteAsync(body, cancellationToken);
+    await stream.FlushAsync(cancellationToken);
+  }
+
+  public static async Task<T> ReadAsync<T>(
+    Stream stream,
+    CancellationToken cancellationToken)
+  {
+    var lengthPrefix = new byte[sizeof(int)];
+    await ReadExactlyAsync(stream, lengthPrefix, cancellationToken);
+    var length = BinaryPrimitives.ReadInt32LittleEndian(lengthPrefix);
+
+    if (length <= 0 || length > GroupChAItProtocol.MaximumFrameBytes)
+    {
+      throw new PipeProtocolException(
+        RoomErrorCodes.TooLarge,
+        "Pipe frame length is invalid or exceeds the allowed limit.");
+    }
+
+    var body = new byte[length];
+    await ReadExactlyAsync(stream, body, cancellationToken);
+
+    try
+    {
+      return JsonSerializer.Deserialize<T>(body, JsonOptions)
+        ?? throw new PipeProtocolException(
+          RoomErrorCodes.InvalidArgument,
+          "Pipe frame contained a null value.");
+    }
+    catch (JsonException error)
+    {
+      throw new PipeProtocolException(
+        RoomErrorCodes.InvalidArgument,
+        "Pipe frame was not valid protocol JSON.",
+        error);
+    }
+  }
+
+  private static async Task ReadExactlyAsync(
+    Stream stream,
+    Memory<byte> buffer,
+    CancellationToken cancellationToken)
+  {
+    var remaining = buffer;
+
+    while (!remaining.IsEmpty)
+    {
+      var read = await stream.ReadAsync(remaining, cancellationToken);
+      if (read == 0)
+      {
+        throw new EndOfStreamException("Pipe closed before the frame completed.");
+      }
+
+      remaining = remaining[read..];
+    }
+  }
+}
