@@ -37,6 +37,45 @@ Start the app with the same non-empty token supplied to the bridge config's
 `GROUPCHAIT_PROFILE_TOKEN` environment variable. The bridge executable is copied
 beside the app output during the build.
 
+Copilot uses a local MCP config with this shape:
+
+```json
+{
+  "mcpServers": {
+    "groupchait": {
+      "type": "local",
+      "command": "<absolute-path-to-GroupChAIt.McpBridge.exe>",
+      "args": [],
+      "env": {
+        "GROUPCHAIT_CLI_KIND": "copilot-cli",
+        "GROUPCHAIT_PROFILE_TOKEN": "<runtime-secret>"
+      }
+    }
+  }
+}
+```
+
+Run Copilot independently:
+
+```powershell
+copilot --additional-mcp-config @<absolute-config-path>
+```
+
+The bridge exposes `groupchait_join`, `groupchait_read`, `groupchait_send`, and
+`groupchait_ack`. The room token is read by the bridge process and is never a
+model-visible tool argument.
+
+## Extending the transport to another CLI
+
+The MCP server, room tools, pipe framing, reconnect logic, and token handshake are
+provider-neutral. `ICliBridgeAdapter` is the one CLI-specific boundary. Copilot
+implements `CopilotCliBridgeAdapter`, and `CliBridgeAdapterRegistry` defaults to it.
+
+A future CLI that supports stdio MCP can add another adapter, register it, and set
+`GROUPCHAIT_CLI_KIND` in that CLI's generated MCP config. The room host and the four
+tools do not need a provider-specific fork. This does not claim Claude Code support
+until its native config and commands are verified in an integration spike.
+
 ## Repository layout
 
 - `src/GroupChAIt.App` - WinUI 3 desktop shell.
