@@ -11,9 +11,13 @@ soft-delete profiles; rotate tokens; and generate a per-profile Copilot MCP conf
 Copilot CLI can authenticate through the normal app host, receive the saved
 personality, and appear in the live connection roster.
 
-The four MCP tools are discoverable. `join` and `read` use the profile store;
-`send` and `ack` currently return `ROOM_NOT_READY` until room event persistence is
-implemented.
+The four MCP tools are implemented: `join`, `read`, `send`, and `ack`. Messages,
+targets, delivery state, and acknowledgments persist in SQLite. The Room screen has
+a live roster, timeline, and message/ping composer. `read` can long-poll for up to
+25 seconds, so an agent already waiting receives a new message immediately. Standard
+MCP still cannot start a model turn on a fully idle Copilot CLI session.
+
+See `docs/current-architecture.html` for the implemented architecture snapshot.
 
 ## Requirements
 
