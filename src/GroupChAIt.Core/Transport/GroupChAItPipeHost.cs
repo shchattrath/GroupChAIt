@@ -19,7 +19,7 @@ public sealed class GroupChAItPipeHost(
     while (!cancellationToken.IsCancellationRequested)
     {
       await _connectionSlots.WaitAsync(cancellationToken);
-      NamedPipeServerStream server;
+      NamedPipeServerStream? server = null;
 
       try
       {
@@ -28,11 +28,12 @@ public sealed class GroupChAItPipeHost(
       }
       catch
       {
+        server?.Dispose();
         _connectionSlots.Release();
         throw;
       }
 
-      _connections.Add(HandleClientAsync(server, cancellationToken));
+      _connections.Add(HandleClientAsync(server!, cancellationToken));
     }
   }
 

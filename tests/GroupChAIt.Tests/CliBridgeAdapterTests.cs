@@ -64,4 +64,35 @@ public sealed class CliBridgeAdapterTests
 
     Assert.Contains("claude-code", error.Message, StringComparison.Ordinal);
   }
+
+  [Fact]
+  public void A_new_client_kind_can_register_without_changing_the_room_contract()
+  {
+    var registry = new CliBridgeAdapterRegistry(
+      [new CopilotCliBridgeAdapter(), new TestClaudeAdapter()]);
+
+    var adapter = registry.Resolve(name =>
+      name == GroupChAItProtocol.ClientKindEnvironmentVariable
+        ? "claude-code"
+        : null);
+
+    Assert.Equal("claude-code", adapter.Id);
+  }
+
+  private sealed class TestClaudeAdapter : ICliBridgeAdapter
+  {
+    public string Id => "claude-code";
+
+    public BridgeConnectionSettings ReadConnectionSettings(
+      Func<string, string?> getEnvironmentVariable,
+      string bridgeVersion)
+    {
+      return new BridgeConnectionSettings(
+        Id,
+        bridgeVersion,
+        "test",
+        "test-token",
+        "test-pipe");
+    }
+  }
 }

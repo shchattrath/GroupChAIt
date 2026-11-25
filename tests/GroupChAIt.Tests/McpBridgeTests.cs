@@ -120,6 +120,56 @@ public sealed class McpBridgeTests
       StringComparison.Ordinal);
   }
 
+  [Fact]
+  public async Task Reconnect_replays_the_last_join_before_the_next_room_call()
+  {
+    var pipeName = $"groupchait-test-{Guid.NewGuid():N}";
+    var environment = new Dictionary<string, string?>
+    {
+      [GroupChAItProtocol.ProfileTokenEnvironmentVariable] = "bridge-secret",
+      [GroupChAItProtocol.PipeNameEnvironmentVariable] = pipeName
+    };
+    var joinCount = 0;
+    var readCount = 0;
+
+    using var firstStop = new CancellationTokenSource();
+    var firstHost = CreateHost(
+      pipeName,
+      () => Interlocked.Increment(ref joinCount),
+      () => readCount++);
+    var firstHostTask = firstHost.RunAsync(firstStop.Token);
+    await using var session = new BridgeSession(
+      CliBridgeAdapterRegistry.CreateDefault(),
+      name => environment.GetValueOrDefault(name));
+    var tools = new GroupChAItRoomTools(session);
+
+    var join = await tools.Join(
+      @"C:\src\reconnect",
+      cancellationToken: CancellationToken.None);
+    Assert.False(join.IsError);
+
+    firstStop.Cancel();
+    await IgnoreCancellationAsync(firstHostTask);
+    await firstHost.StopAsync(CancellationToken.None);
+
+    using var secondStop = new CancellationTokenSource();
+    var secondHost = CreateHost(
+      pipeName,
+      () => Interlocked.Increment(ref joinCount),
+      () => Interlocked.Increment(ref readCount));
+    var secondHostTask = secondHost.RunAsync(secondStop.Token);
+
+    var read = await tools.Read(cancellationToken: CancellationToken.None);
+
+    secondStop.Cancel();
+    await IgnoreCancellationAsync(secondHostTask);
+    await secondHost.StopAsync(CancellationToken.None);
+
+    Assert.False(read.IsError);
+    Assert.Equal(2, joinCount);
+    Assert.Equal(1, readCount);
+  }
+
   private static async Task IgnoreCancellationAsync(Task task)
   {
     try
@@ -154,5 +204,35 @@ public sealed class McpBridgeTests
     {
       return ValueTask.FromResult(handle(connection, command, cancellationToken));
     }
+  }
+
+  private static GroupChAItPipeHost CreateHost(
+    string pipeName,
+    Action onJoin,
+    Action onRead)
+  {
+    return new GroupChAItPipeHost(
+      pipeName,
+      new DelegateHandshakeValidator((_, _) =>
+        new BridgeHandshakeResult(true, Guid.NewGuid().ToString("N"), null, null)),
+      new DelegateCommandHandler((_, command, _) =>
+      {
+        if (command.Name == RoomToolNames.Join)
+        {
+          onJoin();
+        }
+
+        if (command.Name == RoomToolNames.Read)
+        {
+          onRead();
+        }
+
+        return new PipeCommandResult(
+          command.RequestId,
+          true,
+          JsonSerializer.SerializeToElement(new { ok = true }),
+          null,
+          null);
+      }));
   }
 }
