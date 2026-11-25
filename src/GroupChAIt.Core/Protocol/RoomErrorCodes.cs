@@ -14,4 +14,5 @@ public static class RoomErrorCodes
   public const string UnknownEvent = "UNKNOWN_EVENT";
   public const string NotTarget = "NOT_TARGET";
   public const string StoreFailed = "STORE_FAILED";
+  public const string UnsupportedClient = "UNSUPPORTED_CLIENT";
 }
