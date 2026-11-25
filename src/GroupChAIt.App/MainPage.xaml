@@ -51,7 +51,13 @@
                 Margin="0,8,0,18"
                 Style="{StaticResource TitleTextBlockStyle}"
                 Text="Room" />
+            <local:ProfilesView
+                x:Name="ProfilesPanel"
+                Grid.Row="2"
+                Visibility="Collapsed" />
+
             <Border
+                x:Name="PlaceholderPanel"
                 Grid.Row="2"
                 Padding="28"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
