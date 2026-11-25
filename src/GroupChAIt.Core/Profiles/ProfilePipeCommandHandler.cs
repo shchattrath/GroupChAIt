@@ -15,6 +15,14 @@ public sealed class ProfilePipeCommandHandler(
   {
     cancellationToken.ThrowIfCancellationRequested();
 
+    if (connections.GetProfile(connection) is null)
+    {
+      return ValueTask.FromResult(Error(
+        command,
+        RoomErrorCodes.EpochClosed,
+        "The profile token was revoked or the bridge connection closed."));
+    }
+
     var result = command.Name switch
     {
       RoomToolNames.Join => Join(connection, command),
@@ -34,14 +42,7 @@ public sealed class ProfilePipeCommandHandler(
     PipeConnectionInfo connection,
     PipeCommand command)
   {
-    var profile = connections.GetProfile(connection);
-    if (profile is null)
-    {
-      return Error(
-        command,
-        RoomErrorCodes.EpochClosed,
-        "The profile token was revoked or the bridge connection closed.");
-    }
+    var profile = connections.GetProfile(connection)!;
 
     if (!TryReadString(command.Payload, "cwd", required: true, out var cwd) ||
         cwd!.Length > 1024)
