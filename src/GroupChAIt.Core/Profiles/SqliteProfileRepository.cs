@@ -27,14 +27,13 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     }
 
     await using var connection = await OpenAsync(cancellationToken);
-    await using var transaction =
-      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
-
     await ExecuteAsync(
       connection,
-      transaction,
+      null,
       "PRAGMA journal_mode = WAL;",
       cancellationToken);
+    await using var transaction =
+      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
     await ExecuteAsync(
       connection,
       transaction,

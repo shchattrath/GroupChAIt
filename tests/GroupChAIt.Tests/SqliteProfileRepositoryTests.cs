@@ -5,6 +5,17 @@ namespace GroupChAIt.Tests;
 public sealed class SqliteProfileRepositoryTests
 {
   [Fact]
+  public async Task Initialize_is_safe_when_app_restarts()
+  {
+    await using var scope = await ProfileTestScope.CreateAsync();
+
+    await scope.Repository.InitializeAsync();
+    var profiles = await scope.Repository.ListAsync();
+
+    Assert.Empty(profiles);
+  }
+
+  [Fact]
   public async Task Profiles_round_trip_without_persisting_raw_tokens()
   {
     await using var scope = await ProfileTestScope.CreateAsync();

@@ -25,6 +25,7 @@ public partial class App : Application
     private LocalAppHost? _localHost;
 
     internal LocalAppHost? LocalHost => _localHost;
+    internal string? HostStartupError { get; private set; }
 
     /// <summary>
     /// Initializes the singleton application object.  This is the first line of authored code
@@ -42,10 +43,6 @@ public partial class App : Application
     protected override async void OnLaunched(
         Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
-        _window = new MainWindow();
-        _window.Closed += OnWindowClosed;
-        _window.Activate();
-
         try
         {
             _localHost = new LocalAppHost();
@@ -56,15 +53,13 @@ public partial class App : Application
                 UnauthorizedAccessException or
                 Microsoft.Data.Sqlite.SqliteException)
         {
-            var dialog = new ContentDialog
-            {
-                XamlRoot = _window.Content.XamlRoot,
-                Title = "GroupChAIt host could not start",
-                Content = error.Message,
-                CloseButtonText = "Close"
-            };
-            await dialog.ShowAsync();
+            HostStartupError = error.Message;
+            Console.Error.WriteLine(error);
         }
+
+        _window = new MainWindow();
+        _window.Closed += OnWindowClosed;
+        _window.Activate();
     }
 
     private async void OnWindowClosed(object sender, WindowEventArgs args)

@@ -8,10 +8,8 @@ internal sealed class LocalAppHost : IAsyncDisposable
   private readonly SqliteProfileRepository _profiles =
     new(GroupChAItPaths.DatabasePath);
   private readonly CancellationTokenSource _stop = new();
-  private readonly Mutex _singleHostMutex =
-    new(false, $"GroupChAIt-{PipeNameProvider.GetCurrentUserName()}");
+  private FileStream? _singleHostLock;
   private Task? _runTask;
-  private bool _ownsMutex;
 
   public ProfileConnectionRegistry Connections { get; } = new();
 
@@ -23,14 +21,26 @@ internal sealed class LocalAppHost : IAsyncDisposable
         "GroupChAIt's named-pipe host requires Windows.");
     }
 
-    await _profiles.InitializeAsync(cancellationToken);
-    _ownsMutex = _singleHostMutex.WaitOne(0);
+    Directory.CreateDirectory(GroupChAItPaths.DataDirectory);
+    var lockPath = Path.Combine(
+      GroupChAItPaths.DataDirectory,
+      "host.lock");
 
-    if (!_ownsMutex)
+    try
+    {
+      _singleHostLock = new FileStream(
+        lockPath,
+        FileMode.OpenOrCreate,
+        FileAccess.ReadWrite,
+        FileShare.None);
+    }
+    catch (IOException)
     {
       throw new InvalidOperationException(
         "Another GroupChAIt window already owns the local room host.");
     }
+
+    await _profiles.InitializeAsync(cancellationToken).ConfigureAwait(false);
 
     var host = new GroupChAItPipeHost(
       PipeNameProvider.GetCurrentUserName(),
@@ -38,7 +48,9 @@ internal sealed class LocalAppHost : IAsyncDisposable
       new ProfilePipeCommandHandler(Connections),
       error => Console.Error.WriteLine(error),
       Connections);
-    _runTask = host.RunAsync(_stop.Token);
+    _runTask = Task.Run(
+      () => host.RunAsync(_stop.Token),
+      CancellationToken.None);
   }
 
   public bool RevokeProfile(string profileId)
@@ -63,12 +75,6 @@ internal sealed class LocalAppHost : IAsyncDisposable
 
     _stop.Dispose();
 
-    if (_ownsMutex)
-    {
-      _singleHostMutex.ReleaseMutex();
-      _ownsMutex = false;
-    }
-
-    _singleHostMutex.Dispose();
+    _singleHostLock?.Dispose();
   }
 }
