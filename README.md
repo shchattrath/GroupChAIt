@@ -27,6 +27,16 @@ dotnet run --project src\GroupChAIt.App
 The application is unpackaged for local development. No installer or release
 packaging is part of the current milestone.
 
+## Copilot MCP transport spike
+
+The current development host is enabled only when `GROUPCHAIT_SPIKE_TOKEN` is set.
+This temporary mode proves the Copilot CLI MCP handshake and will be replaced by
+the profile/SQLite host.
+
+Start the app with the same non-empty token supplied to the bridge config's
+`GROUPCHAIT_PROFILE_TOKEN` environment variable. The bridge executable is copied
+beside the app output during the build.
+
 ## Repository layout
 
 - `src/GroupChAIt.App` - WinUI 3 desktop shell.
