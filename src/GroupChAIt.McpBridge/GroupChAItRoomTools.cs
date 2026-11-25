@@ -38,11 +38,12 @@ public sealed class GroupChAItRoomTools(BridgeSession session)
     [Description("Include the current agent roster.")] bool includeRoster = true,
     [Description("Optional updated CLI working directory.")] string? cwd = null,
     [Description("Optional updated short status.")] string? status = null,
+    [Description("Wait up to this many seconds for a new room event, 0 to 25. Use 25 for low-latency listening.")] int waitSeconds = 25,
     CancellationToken cancellationToken = default)
   {
     return session.InvokeAsync(
       RoomToolNames.Read,
-      new { afterCursor, limit, includeRoster, cwd, status },
+      new { afterCursor, limit, includeRoster, cwd, status, waitSeconds },
       cancellationToken);
   }
 

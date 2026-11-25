@@ -1,4 +1,5 @@
 using GroupChAIt.Core.Profiles;
+using GroupChAIt.Core.Rooms;
 using GroupChAIt.Core.Transport;
 
 namespace GroupChAIt.App;
@@ -7,11 +8,14 @@ internal sealed class LocalAppHost : IAsyncDisposable
 {
   private readonly SqliteProfileRepository _profiles =
     new(GroupChAItPaths.DatabasePath);
+  private readonly SqliteRoomRepository _rooms =
+    new(GroupChAItPaths.DatabasePath);
   private readonly CancellationTokenSource _stop = new();
   private FileStream? _singleHostLock;
   private Task? _runTask;
 
   public ProfileConnectionRegistry Connections { get; } = new();
+  public RoomEventNotifier RoomChanged { get; } = new();
 
   public async Task StartAsync(CancellationToken cancellationToken = default)
   {
@@ -41,11 +45,12 @@ internal sealed class LocalAppHost : IAsyncDisposable
     }
 
     await _profiles.InitializeAsync(cancellationToken).ConfigureAwait(false);
+    await _rooms.InitializeAsync(cancellationToken).ConfigureAwait(false);
 
     var host = new GroupChAItPipeHost(
       PipeNameProvider.GetCurrentUserName(),
       new ProfileBridgeHandshakeValidator(_profiles, Connections),
-      new ProfilePipeCommandHandler(Connections),
+      new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged),
       error => Console.Error.WriteLine(error),
       Connections);
     _runTask = Task.Run(

@@ -24,7 +24,14 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
       _profileConnections.Add(profile.Id, connection.ConnectionId);
       _connections.Add(
         connection.ConnectionId,
-        new ProfileConnectionState(profile, connection, false, null, null));
+        new ProfileConnectionState(
+          profile,
+          connection,
+          false,
+          null,
+          null,
+          null,
+          null));
       return true;
     }
   }
@@ -32,7 +39,8 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
   public bool TryJoin(
     PipeConnectionInfo connection,
     string cwd,
-    string? status)
+    string? status,
+    long initialCursor)
   {
     lock (_gate)
     {
@@ -47,7 +55,8 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
           Joined = true,
           Cwd = cwd,
           Status = status,
-          JoinedAt = DateTimeOffset.UtcNow
+          JoinedAt = DateTimeOffset.UtcNow,
+          InitialCursor = initialCursor
         };
       return true;
     }
@@ -92,6 +101,14 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     {
       return _connections.TryGetValue(connection.ConnectionId, out var state) &&
         state.Joined;
+    }
+  }
+
+  public ProfileConnectionState? GetState(PipeConnectionInfo connection)
+  {
+    lock (_gate)
+    {
+      return _connections.GetValueOrDefault(connection.ConnectionId);
     }
   }
 
@@ -143,5 +160,6 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     bool Joined,
     string? Cwd,
     string? Status,
-    DateTimeOffset? JoinedAt = null);
+    DateTimeOffset? JoinedAt,
+    long? InitialCursor);
 }
