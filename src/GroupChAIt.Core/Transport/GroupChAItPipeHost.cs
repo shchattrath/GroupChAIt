@@ -9,7 +9,8 @@ public sealed class GroupChAItPipeHost(
   string pipeName,
   IBridgeHandshakeValidator handshakeValidator,
   IPipeCommandHandler commandHandler,
-  Action<Exception>? connectionFault = null)
+  Action<Exception>? connectionFault = null,
+  IPipeConnectionObserver? connectionObserver = null)
 {
   private readonly ConcurrentBag<Task> _connections = [];
   private readonly SemaphoreSlim _connectionSlots = new(16, 16);
@@ -60,6 +61,8 @@ public sealed class GroupChAItPipeHost(
     NamedPipeServerStream stream,
     CancellationToken cancellationToken)
   {
+    PipeConnectionInfo? connection = null;
+
     try
     {
       using (stream)
@@ -72,18 +75,24 @@ public sealed class GroupChAItPipeHost(
           stream,
           helloTimeout.Token);
         var result = await ValidateHandshakeAsync(handshake, helloTimeout.Token);
+
+        if (result.Accepted && !string.IsNullOrWhiteSpace(result.ConnectionId))
+        {
+          connection = new PipeConnectionInfo(
+            result.ConnectionId,
+            handshake.ClientKind,
+            handshake.BridgeVersion,
+            handshake.ClientVersion);
+        }
+
         await PipeFrameCodec.WriteAsync(stream, result, helloTimeout.Token);
 
-        if (!result.Accepted || string.IsNullOrWhiteSpace(result.ConnectionId))
+        if (connection is null)
         {
           return;
         }
 
-        var connection = new PipeConnectionInfo(
-          result.ConnectionId,
-          handshake.ClientKind,
-          handshake.BridgeVersion,
-          handshake.ClientVersion);
+        connectionObserver?.OnConnected(connection);
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -113,6 +122,11 @@ public sealed class GroupChAItPipeHost(
     }
     finally
     {
+      if (connection is not null)
+      {
+        connectionObserver?.OnDisconnected(connection);
+      }
+
       _connectionSlots.Release();
     }
   }
