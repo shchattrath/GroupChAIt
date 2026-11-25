@@ -6,9 +6,14 @@ sessions.
 
 ## Status
 
-This repository is at the local scaffold stage. The WinUI app opens an initial
-Room, Agents, and Health shell. The MCP bridge, protocol, and local room behavior
-are intentionally added in later phases.
+The WinUI app now has a SQLite-backed Agents screen. You can create, edit, and
+soft-delete profiles; rotate tokens; and generate a per-profile Copilot MCP config.
+Copilot CLI can authenticate through the normal app host, receive the saved
+personality, and appear in the live connection roster.
+
+The four MCP tools are discoverable. `join` and `read` use the profile store;
+`send` and `ack` currently return `ROOM_NOT_READY` until room event persistence is
+implemented.
 
 ## Requirements
 
