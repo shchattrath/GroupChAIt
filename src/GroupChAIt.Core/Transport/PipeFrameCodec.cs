@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text.Json;
 using GroupChAIt.Core.Protocol;
@@ -23,11 +24,19 @@ public static class PipeFrameCodec
         $"Pipe frame exceeds {GroupChAItProtocol.MaximumFrameBytes} bytes.");
     }
 
-    var lengthPrefix = new byte[sizeof(int)];
-    BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, body.Length);
-    await stream.WriteAsync(lengthPrefix, cancellationToken);
-    await stream.WriteAsync(body, cancellationToken);
-    await stream.FlushAsync(cancellationToken);
+    var frameLength = sizeof(int) + body.Length;
+    var frame = ArrayPool<byte>.Shared.Rent(frameLength);
+    try
+    {
+      BinaryPrimitives.WriteInt32LittleEndian(frame, body.Length);
+      body.CopyTo(frame, sizeof(int));
+      await stream.WriteAsync(frame.AsMemory(0, frameLength), cancellationToken);
+      await stream.FlushAsync(cancellationToken);
+    }
+    finally
+    {
+      ArrayPool<byte>.Shared.Return(frame);
+    }
   }
 
   public static async Task<T> ReadAsync<T>(

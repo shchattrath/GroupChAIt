@@ -13,8 +13,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     {
       DataSource = databasePath,
       Mode = SqliteOpenMode.ReadWriteCreate,
-      Cache = SqliteCacheMode.Shared,
-      Pooling = false
+      DefaultTimeout = 5
     }.ToString();
 
   public async Task InitializeAsync(
@@ -337,7 +336,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     await ExecuteAsync(
       connection,
       null,
-      "PRAGMA busy_timeout = 5000;",
+      "PRAGMA synchronous = NORMAL;",
       cancellationToken);
     return connection;
   }

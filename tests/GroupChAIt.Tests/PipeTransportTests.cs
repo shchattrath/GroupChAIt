@@ -115,6 +115,70 @@ public sealed class PipeTransportTests
   }
 
   [Fact]
+  public async Task Frame_codec_round_trips_payloads_above_the_old_64_KiB_limit()
+  {
+    await using var stream = new MemoryStream();
+    var payload = JsonSerializer.SerializeToElement(new { text = new string('x', 200 * 1024) });
+
+    await PipeFrameCodec.WriteAsync(
+      stream,
+      new PipeCommand("req", "probe", payload),
+      CancellationToken.None);
+    Assert.Equal(1024 * 1024, GroupChAItProtocol.MaximumFrameBytes);
+    stream.Position = 0;
+    var command = await PipeFrameCodec.ReadAsync<PipeCommand>(
+      stream,
+      CancellationToken.None);
+
+    Assert.Equal(200 * 1024, command.Payload.GetProperty("text").GetString()!.Length);
+
+    var oversized = JsonSerializer.SerializeToElement(
+      new { text = new string('x', GroupChAItProtocol.MaximumFrameBytes) });
+    var error = await Assert.ThrowsAsync<PipeProtocolException>(() =>
+      PipeFrameCodec.WriteAsync(
+        new MemoryStream(),
+        new PipeCommand("req", "probe", oversized),
+        CancellationToken.None));
+    Assert.Equal(RoomErrorCodes.TooLarge, error.ErrorCode);
+  }
+
+  [Fact]
+  public async Task Host_reports_protocol_errors_without_closing_the_connection()
+  {
+    var pipeName = $"groupchait-test-{Guid.NewGuid():N}";
+    var calls = 0;
+    var host = new GroupChAItPipeHost(
+      pipeName,
+      new TestHandshakeValidator(expectedToken: "expected-token"),
+      new DelegatePipeCommandHandler((_, command, _) =>
+      {
+        if (calls++ == 0)
+        {
+          throw new PipeProtocolException(RoomErrorCodes.TooLarge, "too big");
+        }
+
+        return new PipeCommandResult(command.RequestId, true, null, null, null);
+      }));
+    using var stop = new CancellationTokenSource();
+    var hostTask = host.RunAsync(stop.Token);
+
+    await using var client = await GroupChAItPipeClient.ConnectAsync(
+      pipeName,
+      CreateHandshake("expected-token"),
+      CancellationToken.None);
+    var failed = await client.SendAsync("probe", new { }, CancellationToken.None);
+    var next = await client.SendAsync("probe", new { }, CancellationToken.None);
+
+    stop.Cancel();
+    await IgnoreCancellationAsync(hostTask);
+    await host.StopAsync(CancellationToken.None);
+
+    Assert.False(failed.Succeeded);
+    Assert.Equal(RoomErrorCodes.TooLarge, failed.ErrorCode);
+    Assert.True(next.Succeeded);
+  }
+
+  [Fact]
   public void Pipe_name_hides_the_user_sid_and_is_stable()
   {
     var first = PipeNameProvider.CreateForUserSid("S-1-5-21-111-222-333-1001");

@@ -26,6 +26,7 @@ public sealed class SqliteProfileRepositoryTests
         "Design the smallest complete solution."));
 
     var profiles = await scope.Repository.ListAsync();
+    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     var dbText = await File.ReadAllBytesAsync(scope.DatabasePath);
 
     Assert.Single(profiles);
@@ -160,6 +161,7 @@ public sealed class SqliteProfileRepositoryTests
 
     public ValueTask DisposeAsync()
     {
+      Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
       if (System.IO.Directory.Exists(Directory))
       {
         System.IO.Directory.Delete(Directory, true);

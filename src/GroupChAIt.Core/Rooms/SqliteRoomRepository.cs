@@ -15,8 +15,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     {
       DataSource = databasePath,
       Mode = SqliteOpenMode.ReadWriteCreate,
-      Cache = SqliteCacheMode.Shared,
-      Pooling = false,
+      DefaultTimeout = 5,
       ForeignKeys = true
     }.ToString();
 
@@ -41,8 +40,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       null,
       "PRAGMA journal_mode = WAL;",
       cancellationToken);
-    await using var transaction =
-      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    await using var transaction = connection.BeginTransaction(deferred: false);
     await ExecuteAsync(
       connection,
       transaction,
@@ -137,8 +135,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     var idempotencyScope = input.AuthorProfileId ?? input.AuthorKind;
     var payloadHash = HashPayload(input);
     await using var connection = await OpenAsync(cancellationToken);
-    await using var transaction =
-      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    await using var transaction = connection.BeginTransaction(deferred: false);
 
     var existing = await FindIdempotentAsync(
       connection,
@@ -247,37 +244,43 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     }
 
     await using var connection = await OpenAsync(cancellationToken);
+    // Delivery marking writes, so take the write lock up front when it applies.
+    var marksDelivery = !string.IsNullOrWhiteSpace(profileId);
     await using var transaction =
-      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+      connection.BeginTransaction(deferred: !marksDelivery);
     var events = await ReadEventsAsync(
       connection,
       transaction,
       afterCursor,
       limit,
       cancellationToken);
-    var pending = string.IsNullOrWhiteSpace(profileId)
-      ? []
-      : await ReadPendingAsync(
+    var nextCursor = events.Count == 0
+      ? afterCursor
+      : events[^1].Cursor;
+    var pending = marksDelivery
+      ? await ReadPendingAsync(
         connection,
         transaction,
-        profileId,
-        cancellationToken);
+        profileId!,
+        afterCursor,
+        nextCursor,
+        cancellationToken)
+      : [];
 
     DateTimeOffset? deliveredAt = null;
-    if (!string.IsNullOrWhiteSpace(profileId))
+    if (marksDelivery)
     {
       var deliveredEventIds = events
         .Concat(pending)
         .Where(roomEvent => roomEvent.Targets.Any(
           target => target.ProfileId == profileId))
         .Select(roomEvent => roomEvent.EventId)
-        .Distinct()
         .ToArray();
       deliveredAt = DateTimeOffset.UtcNow;
       await MarkDeliveredAsync(
         connection,
         transaction,
-        profileId,
+        profileId!,
         deliveredEventIds,
         deliveredAt.Value,
         cancellationToken);
@@ -295,9 +298,6 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
         .ToList();
     }
 
-    var nextCursor = events.Count == 0
-      ? afterCursor
-      : events[^1].Cursor;
     return new RoomReadResult(events, pending, nextCursor);
   }
 
@@ -317,8 +317,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     }
 
     await using var connection = await OpenAsync(cancellationToken);
-    await using var transaction =
-      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    await using var transaction = connection.BeginTransaction(deferred: false);
 
     await using (var eventCommand = connection.CreateCommand())
     {
@@ -426,8 +425,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
 
     var note = new RoomNote(key, trimmed, authorName, DateTimeOffset.UtcNow);
     await using var connection = await OpenAsync(cancellationToken);
-    await using var transaction =
-      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    await using var transaction = connection.BeginTransaction(deferred: false);
     await ExecuteAsync(
       connection,
       transaction,
@@ -455,8 +453,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
   {
     ValidateNoteKey(key);
     await using var connection = await OpenAsync(cancellationToken);
-    await using var transaction =
-      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    await using var transaction = connection.BeginTransaction(deferred: false);
     await using var command = connection.CreateCommand();
     command.Transaction = transaction;
     command.CommandText = "DELETE FROM room_notes WHERE key = $key;";
@@ -558,10 +555,13 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     SqliteConnection connection,
     SqliteTransaction transaction,
     string profileId,
+    long afterCursor,
+    long nextCursor,
     CancellationToken cancellationToken)
   {
     await using var command = connection.CreateCommand();
     command.Transaction = transaction;
+    // Events already returned in the page (afterCursor, nextCursor] are not repeated.
     command.CommandText =
       """
       SELECT e.seq, e.event_id, e.author_kind, e.author_profile_id,
@@ -572,10 +572,13 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       JOIN room_event_targets t ON t.event_id = e.event_id
       WHERE t.profile_id = $profileId
         AND t.acknowledged_at IS NULL
+        AND NOT (e.seq > $afterCursor AND e.seq <= $nextCursor)
       ORDER BY e.seq
       LIMIT 50;
       """;
     Add(command, "$profileId", profileId);
+    Add(command, "$afterCursor", afterCursor);
+    Add(command, "$nextCursor", nextCursor);
     return await ReadEventsAsync(
       connection,
       transaction,
@@ -609,51 +612,83 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     }
 
     await reader.DisposeAsync();
-    foreach (var roomEvent in events.ToArray())
+    if (events.Count == 0)
     {
-      var targets = await ReadTargetsAsync(
-        connection,
-        transaction,
-        roomEvent.EventId,
-        cancellationToken);
-      events[events.IndexOf(roomEvent)] = roomEvent with { Targets = targets };
+      return events;
+    }
+
+    var targetsByEvent = await ReadTargetsAsync(
+      connection,
+      transaction,
+      events,
+      cancellationToken);
+    for (var index = 0; index < events.Count; index++)
+    {
+      if (targetsByEvent.TryGetValue(events[index].EventId, out var targets))
+      {
+        events[index] = events[index] with { Targets = targets };
+      }
     }
 
     return events;
   }
 
-  private static async Task<IReadOnlyList<RoomTarget>> ReadTargetsAsync(
+  private static async Task<Dictionary<string, List<RoomTarget>>> ReadTargetsAsync(
     SqliteConnection connection,
     SqliteTransaction? transaction,
-    string eventId,
+    IReadOnlyList<RoomEvent> events,
     CancellationToken cancellationToken)
   {
     await using var command = connection.CreateCommand();
     command.Transaction = transaction;
     command.CommandText =
-      """
-      SELECT profile_id, profile_name_snapshot, profile_accent_snapshot,
-             delivered_at, acknowledged_at, acknowledgment_note
+      $"""
+      SELECT event_id, profile_id, profile_name_snapshot,
+             profile_accent_snapshot, delivered_at, acknowledged_at,
+             acknowledgment_note
       FROM room_event_targets
-      WHERE event_id = $eventId
+      WHERE event_id IN ({AddEventIds(command, events.Select(e => e.EventId))})
       ORDER BY profile_name_snapshot COLLATE NOCASE;
       """;
-    Add(command, "$eventId", eventId);
 
-    var targets = new List<RoomTarget>();
+    var targetsByEvent = new Dictionary<string, List<RoomTarget>>(
+      StringComparer.Ordinal);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
     while (await reader.ReadAsync(cancellationToken))
     {
+      var eventId = reader.GetString(0);
+      if (!targetsByEvent.TryGetValue(eventId, out var targets))
+      {
+        targets = [];
+        targetsByEvent[eventId] = targets;
+      }
+
       targets.Add(new RoomTarget(
-        reader.GetString(0),
         reader.GetString(1),
         reader.GetString(2),
-        reader.IsDBNull(3) ? null : Parse(reader.GetString(3)),
+        reader.GetString(3),
         reader.IsDBNull(4) ? null : Parse(reader.GetString(4)),
-        reader.IsDBNull(5) ? null : reader.GetString(5)));
+        reader.IsDBNull(5) ? null : Parse(reader.GetString(5)),
+        reader.IsDBNull(6) ? null : reader.GetString(6)));
     }
 
-    return targets;
+    return targetsByEvent;
+  }
+
+  // Adds one parameter per id and returns the "$e0, $e1, ..." placeholder list.
+  private static string AddEventIds(
+    SqliteCommand command,
+    IEnumerable<string> eventIds)
+  {
+    var names = new List<string>();
+    foreach (var eventId in eventIds)
+    {
+      var name = $"$e{names.Count}";
+      Add(command, name, eventId);
+      names.Add(name);
+    }
+
+    return string.Join(", ", names);
   }
 
   private async Task MarkDeliveredAsync(
@@ -669,21 +704,18 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       return;
     }
 
-    foreach (var eventId in eventIds)
-    {
-      await using var command = connection.CreateCommand();
-      command.Transaction = transaction;
-      command.CommandText =
-        """
-        UPDATE room_event_targets
-        SET delivered_at = COALESCE(delivered_at, $deliveredAt)
-        WHERE event_id = $eventId AND profile_id = $profileId;
-        """;
-      Add(command, "$eventId", eventId);
-      Add(command, "$profileId", profileId);
-      Add(command, "$deliveredAt", Format(deliveredAt));
-      await command.ExecuteNonQueryAsync(cancellationToken);
-    }
+    await using var command = connection.CreateCommand();
+    command.Transaction = transaction;
+    command.CommandText =
+      $"""
+      UPDATE room_event_targets
+      SET delivered_at = COALESCE(delivered_at, $deliveredAt)
+      WHERE profile_id = $profileId
+        AND event_id IN ({AddEventIds(command, eventIds)});
+      """;
+    Add(command, "$profileId", profileId);
+    Add(command, "$deliveredAt", Format(deliveredAt));
+    await command.ExecuteNonQueryAsync(cancellationToken);
   }
 
   private static RoomEvent MarkDelivered(
@@ -800,7 +832,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     await ExecuteAsync(
       connection,
       null,
-      "PRAGMA busy_timeout = 5000;",
+      "PRAGMA synchronous = NORMAL;",
       cancellationToken);
     return connection;
   }

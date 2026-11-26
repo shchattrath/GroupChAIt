@@ -104,10 +104,16 @@ async function checkSignal() {
   if (!signal || typeof signal.seq !== "number") {
     return;
   }
-  if (signal.seq <= lastSeenSeq || signal.seq <= lastRungSeq) {
+  // seq 5 may target this agent while seq 6 targeted someone else; lastTargetedSeq keeps seq 5 from being lost.
+  const targetedSeq = signal.lastTargetedSeq?.[profileId];
+  const missedTargeted =
+    typeof targetedSeq === "number" &&
+    targetedSeq > lastSeenSeq &&
+    targetedSeq > lastRungSeq;
+  if (!missedTargeted && (signal.seq <= lastSeenSeq || signal.seq <= lastRungSeq)) {
     return;
   }
-  if (signal.authorProfileId && signal.authorProfileId === profileId) {
+  if (!missedTargeted && signal.authorProfileId && signal.authorProfileId === profileId) {
     lastSeenSeq = Math.max(lastSeenSeq, signal.seq);
     lastRungSeq = Math.max(lastRungSeq, signal.seq);
     return;
@@ -116,8 +122,13 @@ async function checkSignal() {
   const targets = Array.isArray(signal.targetProfileIds)
     ? signal.targetProfileIds
     : [];
-  const directlyTargeted = targets.includes(profileId);
+  const currentTargeted = targets.includes(profileId);
+  const directlyTargeted = currentTargeted || missedTargeted;
   if (targets.length > 0 && !directlyTargeted) {
+    return;
+  }
+  // No targets and not a broadcast means an unresolved @mention; nobody should wake.
+  if (targets.length === 0 && !missedTargeted && signal.isBroadcast !== true) {
     return;
   }
   if (availability === "busy" && !directlyTargeted) {
@@ -127,8 +138,9 @@ async function checkSignal() {
     return;
   }
 
-  const broadcast = signal.isBroadcast === true;
-  lastRungSeq = signal.seq;
+  const ringSeq = currentTargeted || !missedTargeted ? signal.seq : targetedSeq;
+  const broadcast = signal.isBroadcast === true && ringSeq === signal.seq;
+  lastRungSeq = ringSeq;
   let owned = false;
   try {
     if (broadcast) {
@@ -140,11 +152,11 @@ async function checkSignal() {
       if (
         isBusy ||
         sending ||
-        lastSeenSeq >= signal.seq ||
-        lastRungSeq !== signal.seq ||
+        lastSeenSeq >= ringSeq ||
+        lastRungSeq !== ringSeq ||
         (latest && isPausedFor(latest))
       ) {
-        if (lastRungSeq === signal.seq) {
+        if (lastRungSeq === ringSeq) {
           lastRungSeq = lastSeenSeq;
         }
         return;
@@ -159,7 +171,7 @@ async function checkSignal() {
       : "";
     await session.send({
       prompt:
-        `[GroupChAIt] New room ${kind} (seq ${signal.seq}) for ${profileName}. ` +
+        `[GroupChAIt] New room ${kind} (seq ${ringSeq}) for ${profileName}. ` +
         "Call groupchait with '/read' now, reply if appropriate, " +
         "and call '/ack <eventId>' for targeted events." +
         relevance +
@@ -167,7 +179,7 @@ async function checkSignal() {
       mode: "enqueue",
     });
   } catch {
-    if (lastRungSeq === signal.seq) {
+    if (lastRungSeq === ringSeq) {
       lastRungSeq = lastSeenSeq;
     }
   } finally {

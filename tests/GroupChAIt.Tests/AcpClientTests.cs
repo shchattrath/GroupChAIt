@@ -272,6 +272,7 @@ public sealed class AcpWebApiTests : IAsyncLifetime
     _http.Dispose();
     await _server.DisposeAsync();
     await _acp.DisposeAsync();
+    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     try
     {
       Directory.Delete(_root, true);

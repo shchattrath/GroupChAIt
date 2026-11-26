@@ -57,6 +57,49 @@ public sealed class RoomSignalWriterTests
   }
 
   [Fact]
+  public void Write_preserves_last_targeted_seq_per_profile_and_raises_Written()
+  {
+    var directory = Path.Combine(
+      Path.GetTempPath(),
+      "GroupChAIt.SignalTests",
+      Guid.NewGuid().ToString("N"));
+
+    try
+    {
+      var writer = new RoomSignalWriter(directory);
+      var raised = new List<long>();
+      writer.Written += signal => raised.Add(signal.Seq);
+
+      writer.Write(new RoomSignal(5, "x", RoomEventKinds.Message, ["a"], DateTimeOffset.UtcNow));
+      writer.Write(new RoomSignal(6, "x", RoomEventKinds.Message, ["b"], DateTimeOffset.UtcNow));
+      writer.UpdatePauseState(true, ["b"]);
+
+      using var doc = JsonDocument.Parse(File.ReadAllText(writer.SignalPath));
+      var targeted = doc.RootElement.GetProperty("lastTargetedSeq");
+      Assert.Equal(6L, doc.RootElement.GetProperty("seq").GetInt64());
+      Assert.Equal(5L, targeted.GetProperty("a").GetInt64());
+      Assert.Equal(6L, targeted.GetProperty("b").GetInt64());
+      Assert.Equal([5L, 6L, 6L], raised);
+      Assert.Equal(6L, writer.Current!.Seq);
+      Assert.True(writer.IsRoomPaused);
+      Assert.Equal(["b"], writer.PausedProfileIds);
+
+      // A fresh writer (app restart) resumes the high-water marks from disk.
+      var restarted = new RoomSignalWriter(directory);
+      restarted.Write(new RoomSignal(7, "x", RoomEventKinds.Message, ["b"], DateTimeOffset.UtcNow));
+      Assert.Equal(5L, restarted.Current!.LastTargetedSeq!["a"]);
+      Assert.Equal(7L, restarted.Current.LastTargetedSeq["b"]);
+    }
+    finally
+    {
+      if (Directory.Exists(directory))
+      {
+        Directory.Delete(directory, true);
+      }
+    }
+  }
+
+  [Fact]
   public void Write_atomically_persists_bodyless_signal_without_temp_files()
   {
     var directory = Path.Combine(

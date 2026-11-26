@@ -12,7 +12,7 @@ public sealed class GroupChAItPipeHost(
   Action<Exception>? connectionFault = null,
   IPipeConnectionObserver? connectionObserver = null)
 {
-  private readonly ConcurrentBag<Task> _connections = [];
+  private readonly ConcurrentDictionary<Task, byte> _connections = new();
   private readonly SemaphoreSlim _connectionSlots = new(16, 16);
 
   public async Task RunAsync(CancellationToken cancellationToken)
@@ -27,20 +27,38 @@ public sealed class GroupChAItPipeHost(
         server = CreateServer();
         await server.WaitForConnectionAsync(cancellationToken);
       }
-      catch
+      catch (Exception error)
       {
         server?.Dispose();
         _connectionSlots.Release();
-        throw;
+
+        if (error is OperationCanceledException &&
+            cancellationToken.IsCancellationRequested)
+        {
+          throw;
+        }
+
+        connectionFault?.Invoke(error);
+        await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+        continue;
       }
 
-      _connections.Add(HandleClientAsync(server!, cancellationToken));
+      var connection = HandleClientAsync(server, cancellationToken);
+      _connections.TryAdd(connection, 0);
+      // Completed connections are dropped so the set only holds live handlers.
+      _ = connection.ContinueWith(
+        static (task, state) =>
+          ((ConcurrentDictionary<Task, byte>)state!).TryRemove(task, out _),
+        _connections,
+        CancellationToken.None,
+        TaskContinuationOptions.ExecuteSynchronously,
+        TaskScheduler.Default);
     }
   }
 
   public async Task StopAsync(CancellationToken cancellationToken)
   {
-    var activeConnections = _connections.ToArray();
+    var activeConnections = _connections.Keys.ToArray();
     if (activeConnections.Length > 0)
     {
       await Task.WhenAll(activeConnections).WaitAsync(cancellationToken);
@@ -96,14 +114,41 @@ public sealed class GroupChAItPipeHost(
 
         while (!cancellationToken.IsCancellationRequested)
         {
-          var command = await PipeFrameCodec.ReadAsync<PipeCommand>(
-            stream,
-            cancellationToken);
-          var response = await commandHandler.HandleAsync(
-            connection,
-            command,
-            cancellationToken);
-          await PipeFrameCodec.WriteAsync(stream, response, cancellationToken);
+          PipeCommand command;
+          try
+          {
+            command = await PipeFrameCodec.ReadAsync<PipeCommand>(
+              stream,
+              cancellationToken);
+          }
+          catch (PipeProtocolException error)
+          {
+            await WriteFailureAsync(stream, string.Empty, error, cancellationToken);
+            // An invalid length leaves unread payload bytes, so the stream cannot be resynchronized.
+            if (error.ErrorCode == RoomErrorCodes.TooLarge)
+            {
+              return;
+            }
+
+            continue;
+          }
+
+          try
+          {
+            var response = await commandHandler.HandleAsync(
+              connection,
+              command,
+              cancellationToken);
+            await PipeFrameCodec.WriteAsync(stream, response, cancellationToken);
+          }
+          catch (PipeProtocolException error)
+          {
+            await WriteFailureAsync(
+              stream,
+              command.RequestId,
+              error,
+              cancellationToken);
+          }
         }
       }
     }
@@ -129,6 +174,18 @@ public sealed class GroupChAItPipeHost(
 
       _connectionSlots.Release();
     }
+  }
+
+  private static Task WriteFailureAsync(
+    Stream stream,
+    string requestId,
+    PipeProtocolException error,
+    CancellationToken cancellationToken)
+  {
+    return PipeFrameCodec.WriteAsync(
+      stream,
+      new PipeCommandResult(requestId, false, null, error.ErrorCode, error.Message),
+      cancellationToken);
   }
 
   private async ValueTask<BridgeHandshakeResult> ValidateHandshakeAsync(

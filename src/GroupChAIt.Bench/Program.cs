@@ -26,7 +26,11 @@ catch (Exception error)
 }
 finally
 {
-  try { Directory.Delete(root, recursive: true); }
+  try
+  {
+    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+    Directory.Delete(root, recursive: true);
+  }
   catch (Exception error) { Console.Error.WriteLine($"Cleanup failed: {error.Message}"); }
 }
 

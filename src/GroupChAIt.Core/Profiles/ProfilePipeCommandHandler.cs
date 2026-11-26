@@ -322,7 +322,7 @@ public sealed class ProfilePipeCommandHandler(
         kind = RoomEventKinds.Message,
         body = message.Body,
         targetProfileIds = targetIds.Take(8).ToArray(),
-        isBroadcast = message.MentionsEveryone || targetIds.Count == 0,
+        isBroadcast = message.MentionsEveryone || message.MentionedHandles.Count == 0,
         replyToEventId
       },
       JsonSerializerOptions.Web);
@@ -655,9 +655,12 @@ public sealed class ProfilePipeCommandHandler(
         target.Profile.Accent));
     }
 
-    var broadcast =
+    // An explicit isBroadcast wins so an unknown @handle does not wake the whole room.
+    var broadcastField =
       command.Payload.TryGetProperty("isBroadcast", out var broadcastElement) &&
-      broadcastElement.ValueKind == JsonValueKind.True;
+      broadcastElement.ValueKind is JsonValueKind.True or JsonValueKind.False
+        ? broadcastElement.ValueKind == JsonValueKind.True
+        : (bool?)null;
 
     string? replyToEventId = null;
     if (command.Payload.TryGetProperty(
@@ -702,7 +705,7 @@ public sealed class ProfilePipeCommandHandler(
       notifier.Pulse();
       if (!sent.Duplicate)
       {
-        var isBroadcast = broadcast || targetIds.Count == 0;
+        var isBroadcast = broadcastField ?? (targetIds.Count == 0);
         signalWriter?.Write(new RoomSignal(
           sent.Cursor,
           state.Profile.Id,

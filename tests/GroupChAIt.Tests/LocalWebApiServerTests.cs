@@ -62,6 +62,7 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   {
     _http.Dispose();
     await _server.DisposeAsync();
+    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     try
     {
       Directory.Delete(_root, true);

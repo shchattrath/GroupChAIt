@@ -280,8 +280,11 @@ public sealed class ProfilePipeHostTests
       Assert.True(read.Succeeded);
       Assert.Equal(
         eventId,
-        read.Payload!.Value.GetProperty("pending")[0]
+        read.Payload!.Value.GetProperty("events")[0]
           .GetProperty("eventId").GetString());
+      Assert.Equal(
+        0,
+        read.Payload!.Value.GetProperty("pending").GetArrayLength());
 
       var acknowledged = await scope.Handler.HandleAsync(
         target.Connection,
@@ -458,7 +461,7 @@ public sealed class ProfilePipeHostTests
       Assert.True(read.Succeeded);
       Assert.Equal(
         eventId,
-        read.Payload!.Value.GetProperty("pending")[0].GetProperty("eventId").GetString());
+        read.Payload!.Value.GetProperty("events")[0].GetProperty("eventId").GetString());
 
       var ack = await scope.Handler.HandleAsync(
         target.Connection,
@@ -550,6 +553,31 @@ public sealed class ProfilePipeHostTests
         using var doc = JsonDocument.Parse(File.ReadAllText(scope.SignalPath));
         Assert.Equal(expected, doc.RootElement.GetProperty("isBroadcast").GetBoolean());
       }
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
+  [Fact]
+  public async Task Unknown_mention_does_not_broadcast_wake_the_room()
+  {
+    var scope = await ProfileScope.CreateAsync(withSignals: true);
+    try
+    {
+      var sender = await ConnectAsync(scope, "Architect");
+      await ConnectAsync(scope, "Reviewer");
+
+      var sent = await scope.Handler.HandleAsync(
+        sender.Connection,
+        Command(RoomToolNames.Command, new { input = "Hey @UnknownHandle ping" }),
+        CancellationToken.None);
+
+      Assert.True(sent.Succeeded);
+      using var doc = JsonDocument.Parse(File.ReadAllText(scope.SignalPath));
+      Assert.False(doc.RootElement.GetProperty("isBroadcast").GetBoolean());
+      Assert.Equal(0, doc.RootElement.GetProperty("targetProfileIds").GetArrayLength());
     }
     finally
     {
@@ -658,6 +686,7 @@ public sealed class ProfilePipeHostTests
 
     public ValueTask DisposeAsync()
     {
+      Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
       System.IO.Directory.Delete(Directory, true);
       return ValueTask.CompletedTask;
     }

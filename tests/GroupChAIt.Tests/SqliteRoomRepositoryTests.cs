@@ -86,6 +86,35 @@ public sealed class SqliteRoomRepositoryTests
   }
 
   [Fact]
+  public async Task Read_returns_targets_in_one_pass_and_does_not_repeat_events_as_pending()
+  {
+    await using var scope = await RoomTestScope.CreateAsync();
+    var first = await scope.Repository.SendAsync(
+      Message("message-1", [Target("profile-b"), Target("profile-a")]));
+    var second = await scope.Repository.SendAsync(
+      Message("message-2", [Target("profile-a")]));
+
+    var read = await scope.Repository.ReadAsync("profile-a", 0, 50);
+
+    Assert.Equal([first.EventId, second.EventId], read.Events.Select(e => e.EventId));
+    Assert.Empty(read.Pending);
+    Assert.Equal(
+      ["profile-a", "profile-b"],
+      read.Events[0].Targets.Select(target => target.ProfileId));
+    Assert.All(
+      read.Events,
+      e => Assert.NotNull(e.Targets.Single(t => t.ProfileId == "profile-a").DeliveredAt));
+    Assert.Null(
+      read.Events[0].Targets.Single(t => t.ProfileId == "profile-b").DeliveredAt);
+
+    var reread = await scope.Repository.ReadAsync("profile-a", second.Cursor, 50);
+    Assert.Empty(reread.Events);
+    Assert.Equal(
+      [first.EventId, second.EventId],
+      reread.Pending.Select(e => e.EventId));
+  }
+
+  [Fact]
   public async Task Cursor_is_stable_and_never_resets_on_empty_read()
   {
     await using var scope = await RoomTestScope.CreateAsync();
@@ -281,6 +310,7 @@ public sealed class SqliteRoomRepositoryTests
 
     public ValueTask DisposeAsync()
     {
+      Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
       System.IO.Directory.Delete(Directory, true);
       return ValueTask.CompletedTask;
     }
