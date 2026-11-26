@@ -1,4 +1,5 @@
-import { useState, type CSSProperties } from "react";
+import { useCallback, useState, type CSSProperties } from "react";
+import type { AgentDraft, RoomUi } from "./types";
 import { AgentChatView, uiState } from "./components/AgentChatView";
 import { AgentsView } from "./components/AgentsView";
 import { Avatar } from "./components/Avatars";
@@ -13,11 +14,17 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "health", label: "Health" },
 ];
 
+const NO_DRAFT: AgentDraft = { draft: "", cwd: null, allowTool: false };
+
 export function App() {
   const [tab, setTab] = useState<Tab>("room");
   const [chatId, setChatId] = useState<string | null>(null);
   const { state, error, live, refresh, version, acpVersions, onSnapshotUpdated } = useAppState(chatId);
   const { show, node } = useToast();
+  const [roomUi, setRoomUi] = useState<RoomUi>({ notesOpen: false, target: "everyone", draft: "", noteKey: "", noteText: "" });
+  const patchRoom = useCallback((p: Partial<RoomUi>) => setRoomUi((s) => ({ ...s, ...p })), []);
+  const [drafts, setDrafts] = useState<Record<string, AgentDraft>>({});
+  const patchDraft = useCallback((id: string, p: Partial<AgentDraft>) => setDrafts((d) => ({ ...d, [id]: { ...(d[id] ?? NO_DRAFT), ...p } })), []);
   const chatProfile = chatId ? state?.profiles.find((p) => p.id === chatId) : undefined;
 
   return (
@@ -80,10 +87,9 @@ export function App() {
         {!state ? (
           <div className="empty">{error ? `Can't reach the host: ${error}` : "Loading…"}</div>
         ) : chatProfile ? (
-          <AgentChatView profile={chatProfile} state={state} version={version} acpVersion={acpVersions[chatProfile.id] ?? 0} onSnapshotUpdated={onSnapshotUpdated} refresh={refresh} toast={show} />
+          <AgentChatView profile={chatProfile} state={state} version={version} acpVersion={acpVersions[chatProfile.id] ?? 0} saved={drafts[chatProfile.id] ?? NO_DRAFT} onSave={(p) => patchDraft(chatProfile.id, p)} onSnapshotUpdated={onSnapshotUpdated} refresh={refresh} toast={show} />
         ) : tab === "room" ? (
-
-          <RoomView state={state} refresh={refresh} toast={show} />
+          <RoomView ui={roomUi} onUi={patchRoom} state={state} refresh={refresh} toast={show} />
         ) : tab === "agents" ? (
           <AgentsView state={state} refresh={refresh} toast={show} />
         ) : (

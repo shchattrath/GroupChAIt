@@ -91,6 +91,7 @@ export interface GitSummary {
   branch: string | null;
   status: string | null;
   diffStat: string | null;
+  timedOut?: boolean;
 }
 
 export interface ConfigInspect {
@@ -151,4 +152,17 @@ export interface AcpSessionSnapshot {
   permissions: AcpPendingPermission[];
   startedAt: string | null;
   updatedAt: string;
+}
+export interface RoomUi {
+  notesOpen: boolean;
+  target: string;
+  draft: string;
+  noteKey: string;
+  noteText: string;
+}
+
+export interface AgentDraft {
+  draft: string;
+  cwd: string | null;
+  allowTool: boolean;
 }

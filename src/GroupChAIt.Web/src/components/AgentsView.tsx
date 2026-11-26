@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { api } from "../api";
 import type { AppState, ConfigInspect, Profile } from "../types";
 import { Avatar, AvatarPicker, getAvatarId, setAvatarId, type AvatarId } from "./Avatars";
-import { Drawer, copyText, errText } from "./common";
+import { ConfirmButton, Drawer, copyText, errText } from "./common";
 
 interface Props {
   state: AppState;
@@ -13,24 +13,6 @@ interface Props {
 const SWATCHES = ["#6366F1", "#EC4899", "#F59E0B", "#10B981", "#06B6D4", "#8B5CF6", "#EF4444", "#64748B"];
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 const NEW_ID = "__new__";
-
-function ConfirmButton({ label, confirmLabel, onConfirm, className = "btn" }: { label: string; confirmLabel: string; onConfirm: () => void; className?: string }) {
-  const [armed, setArmed] = useState(false);
-  return armed ? (
-    <span className="row tight">
-      <button className="btn danger" onClick={() => { setArmed(false); onConfirm(); }}>
-        {confirmLabel}
-      </button>
-      <button className="btn" onClick={() => setArmed(false)}>
-        Cancel
-      </button>
-    </span>
-  ) : (
-    <button className={className} onClick={() => setArmed(true)}>
-      {label}
-    </button>
-  );
-}
 
 export function AgentsView({ state, refresh, toast }: Props) {
   const [selected, setSelected] = useState<string>(state.profiles[0]?.id ?? NEW_ID);
@@ -55,6 +37,7 @@ export function AgentsView({ state, refresh, toast }: Props) {
       <section className="editor enter" key={current}>
         <Editor
           profile={current === NEW_ID ? undefined : profile}
+          profiles={state.profiles}
           refresh={refresh}
           toast={toast}
           onSaved={(id) => setSelected(id)}
@@ -65,7 +48,7 @@ export function AgentsView({ state, refresh, toast }: Props) {
   );
 }
 
-function Editor({ profile, refresh, toast, onSaved, onDeleted }: { profile?: Profile; refresh: () => Promise<void>; toast: Props["toast"]; onSaved: (id: string) => void; onDeleted: () => void }) {
+function Editor({ profile, profiles, refresh, toast, onSaved, onDeleted }: { profile?: Profile; profiles: Profile[]; refresh: () => Promise<void>; toast: Props["toast"]; onSaved: (id: string) => void; onDeleted: () => void }) {
   const [name, setName] = useState(profile?.displayName ?? "");
   const [accent, setAccent] = useState(profile?.accent ?? SWATCHES[0] ?? "#6366F1");
   const [prompt, setPrompt] = useState(profile?.personalityPrompt ?? "");
@@ -75,11 +58,13 @@ function Editor({ profile, refresh, toast, onSaved, onDeleted }: { profile?: Pro
   const cleanName = name.trim().replace(/^@/, "");
   const nameError = !cleanName
     ? "Pick a name agents can be @mentioned by."
-    : /\s/.test(cleanName)
-      ? "No spaces — use something like Code-Reviewer."
+    : !/^[A-Za-z0-9_-]{1,80}$/.test(cleanName)
+      ? "Use 1–80 letters, digits, “_” or “-” (no spaces)."
       : cleanName.toLowerCase() === "everyone"
         ? "“everyone” is reserved."
-        : null;
+        : profiles.some((p) => p.id !== profile?.id && p.displayName.toLowerCase() === cleanName.toLowerCase())
+          ? "Another agent already uses that name."
+          : null;
   const accentOk = HEX.test(accent);
   const promptOk = prompt.trim().length > 0 && prompt.length <= 16384;
   const valid = !nameError && accentOk && promptOk;
@@ -128,7 +113,7 @@ function Editor({ profile, refresh, toast, onSaved, onDeleted }: { profile?: Pro
         <span className="label">Name</span>
         <div className={"input-adorn" + (nameError && name ? " invalid" : "")}>
           <span>@</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Reviewer" maxLength={40} spellCheck={false} />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Reviewer" maxLength={80} spellCheck={false} />
         </div>
         <span className={"hint" + (nameError && name ? " error-text" : "")}>{nameError && name ? nameError : "Used for @mentions. No spaces."}</span>
       </label>

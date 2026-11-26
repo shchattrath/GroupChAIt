@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "../api";
-import type { AppState, RoomEvent } from "../types";
+import type { AppState, RoomEvent, RoomUi } from "../types";
 import { Avatar } from "./Avatars";
-import { GitDrawer, StatusPill, errText, formatTime, shortPath } from "./common";
+import { ConfirmButton, GitDrawer, StatusPill, errText, formatTime, shortPath } from "./common";
 
 interface Props {
   state: AppState;
+  ui: RoomUi;
+  onUi: (p: Partial<RoomUi>) => void;
   refresh: () => Promise<void>;
   toast: (text: string, error?: boolean) => void;
 }
@@ -32,18 +34,34 @@ function Body({ text, accents }: { text: string; accents: Map<string, string> })
   );
 }
 
-export function RoomView({ state, refresh, toast }: Props) {
+export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
   const { roster, events, notes, roomPaused, pausedProfileIds } = state;
+  const { notesOpen, target, draft, noteKey, noteText } = ui;
+  const setNotesOpen = (f: (v: boolean) => boolean) => onUi({ notesOpen: f(notesOpen) });
+  const setTarget = (v: string) => onUi({ target: v });
+  const setDraft = (v: string) => onUi({ draft: v });
+  const setNoteKey = (v: string) => onUi({ noteKey: v });
+  const setNoteText = (v: string) => onUi({ noteText: v });
   const [gitCwd, setGitCwd] = useState<string | null>(null);
-  const [notesOpen, setNotesOpen] = useState(false);
-  const [target, setTarget] = useState("everyone");
-  const [draft, setDraft] = useState("");
+  const [openPickerEventId, setOpenPickerEventId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [noteKey, setNoteKey] = useState("");
-  const [noteText, setNoteText] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const baseline = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!openPickerEventId) return;
+    const onDown = (e: Event) => {
+      if (!(e.target as Element | null)?.closest?.(".react-add")) setOpenPickerEventId(null);
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => e.key === "Escape" && setOpenPickerEventId(null);
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openPickerEventId]);
 
   const shown = useMemo(() => events.slice(-200), [events]);
   const newest = shown.length ? (shown[shown.length - 1]?.cursor ?? 0) : 0;
@@ -57,6 +75,7 @@ export function RoomView({ state, refresh, toast }: Props) {
   }, [state.profiles, roster]);
   const byEvent = useMemo(() => new Map(shown.map((e) => [e.eventId, e])), [shown]);
   const paused = useMemo(() => new Set(pausedProfileIds), [pausedProfileIds]);
+  const editing = notes.find((n) => n.key === noteKey.trim());
 
   useEffect(() => {
     const el = listRef.current;
@@ -177,16 +196,22 @@ export function RoomView({ state, refresh, toast }: Props) {
             {notes.length === 0 ? <p className="muted small">No pinned notes yet.</p> : null}
             {notes.map((n) => (
               <div className="note" key={n.key}>
-                <code className="note-key" onClick={() => { setNoteKey(n.key); setNoteText(n.content); }} title="Edit">
+                <button type="button" className="note-key" onClick={() => { setNoteKey(n.key); setNoteText(n.content); }} title="Edit">
                   {n.key}
-                </code>
+                </button>
                 <span className="note-text">{n.content}</span>
                 <span className="muted small">{n.authorName}</span>
-                <button className="icon-btn" aria-label={`Delete note ${n.key}`} onClick={() => run(() => api.deleteNote(n.key))}>
-                  ✕
-                </button>
+                <ConfirmButton className="icon-btn" label="✕" ariaLabel={`Delete note ${n.key}`} confirmLabel="Delete" onConfirm={() => void run(() => api.deleteNote(n.key))} />
               </div>
             ))}
+            {editing ? (
+              <div className="muted small">
+                Updating existing note <code>{editing.key}</code>{" "}
+                <button type="button" className="btn small" onClick={() => { setNoteKey(""); setNoteText(""); }}>
+                  Clear
+                </button>
+              </div>
+            ) : null}
             <form className="note-form" onSubmit={saveNote}>
               <input className="input mono" placeholder="key" maxLength={64} pattern="[A-Za-z0-9_-]{1,64}" value={noteKey} onChange={(e) => setNoteKey(e.target.value)} />
               <input className="input grow" placeholder="Note for everyone in the room" maxLength={2048} value={noteText} onChange={(e) => setNoteText(e.target.value)} />
@@ -207,7 +232,7 @@ export function RoomView({ state, refresh, toast }: Props) {
         >
           {shown.length === 0 ? <div className="empty">Quiet in here. Say hi to your agents below.</div> : null}
           {shown.map((ev) => (
-            <Message key={ev.eventId} ev={ev} accents={accents} reply={ev.replyToEventId ? byEvent.get(ev.replyToEventId) : undefined} fresh={ev.cursor > (baseline.current ?? 0)} onCwd={setGitCwd} onReact={(id, emoji) => void run(() => api.reactToEvent(id, emoji))} />
+            <Message key={ev.eventId} ev={ev} accents={accents} reply={ev.replyToEventId ? byEvent.get(ev.replyToEventId) : undefined} fresh={ev.cursor > (baseline.current ?? 0)} picking={openPickerEventId === ev.eventId} onPicking={(open) => setOpenPickerEventId(open ? ev.eventId : null)} onCwd={setGitCwd} onReact={(id, emoji) => void run(() => api.reactToEvent(id, emoji))} />
           ))}
         </div>
 
@@ -261,8 +286,7 @@ function Reactions({ ev, onReact }: { ev: RoomEvent; onReact: (eventId: string, 
   );
 }
 
-function Message({ ev, accents, reply, fresh, onCwd, onReact }: { ev: RoomEvent; accents: Map<string, string>; reply?: RoomEvent; fresh: boolean; onCwd: (cwd: string) => void; onReact: (eventId: string, emoji: string) => void }) {
-  const [picking, setPicking] = useState(false);
+function Message({ ev, accents, reply, fresh, picking, onPicking, onCwd, onReact }: { ev: RoomEvent; accents: Map<string, string>; reply?: RoomEvent; fresh: boolean; picking: boolean; onPicking: (open: boolean) => void; onCwd: (cwd: string) => void; onReact: (eventId: string, emoji: string) => void }) {
   const accent = ev.authorAccent ?? "#6366F1";
   const human = ev.authorKind === "human";
   return (
@@ -282,13 +306,13 @@ function Message({ ev, accents, reply, fresh, onCwd, onReact }: { ev: RoomEvent;
             {picking ? (
               <span className="react-picker" role="group" aria-label="Pick a reaction">
                 {QUICK_EMOJI.map((e) => (
-                  <button key={e} className="react-opt" onClick={() => { setPicking(false); onReact(ev.eventId, e); }}>
+                  <button key={e} className="react-opt" onClick={() => { onPicking(false); onReact(ev.eventId, e); }}>
                     {e}
                   </button>
                 ))}
               </span>
             ) : null}
-            <button className="icon-btn react-trigger" title="Add reaction" aria-label="Add reaction" aria-expanded={picking} onClick={() => setPicking((v) => !v)}>
+            <button className="icon-btn react-trigger" title="Add reaction" aria-label="Add reaction" aria-expanded={picking} onClick={() => onPicking(!picking)}>
               {picking ? "✕" : "☺+"}
             </button>
           </span>

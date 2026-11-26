@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { api } from "../api";
-import type { AcpSessionSnapshot, AppState, Profile } from "../types";
+import type { AcpSessionSnapshot, AgentDraft, AppState, Profile } from "../types";
 import { Avatar } from "./Avatars";
 import { GitDrawer, errText, formatTime, shortPath } from "./common";
 
@@ -9,6 +9,8 @@ interface Props {
   state: AppState;
   version: number;
   acpVersion: number;
+  saved: AgentDraft;
+  onSave: (p: Partial<AgentDraft>) => void;
   onSnapshotUpdated: (s: AcpSessionSnapshot) => void;
   refresh: () => Promise<void>;
   toast: (text: string, error?: boolean) => void;
@@ -26,12 +28,14 @@ export function uiState(status: string | undefined, isWorking: boolean | undefin
 
 const STATE_LABEL: Record<AgentUiState, string> = { stopped: "Stopped", starting: "Starting…", idle: "Idle", working: "Working…" };
 
-export function AgentChatView({ profile, state, version, acpVersion, onSnapshotUpdated, refresh, toast }: Props) {
+export function AgentChatView({ profile, state, version, acpVersion, saved, onSave, onSnapshotUpdated, refresh, toast }: Props) {
   const [snap, setSnap] = useState<AcpSessionSnapshot | null>(null);
-  const [cwdInput, setCwdInput] = useState<string | null>(null);
-  const [allowTool, setAllowTool] = useState(false);
+  const { cwd: cwdInput, allowTool, draft } = saved;
+  const setCwdInput = (v: string) => onSave({ cwd: v });
+  const setAllowTool = (v: boolean) => onSave({ allowTool: v });
+  const setDraft = (v: string) => onSave({ draft: v });
+  const [startError, setStartError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [gitCwd, setGitCwd] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -90,12 +94,13 @@ export function AgentChatView({ profile, state, version, acpVersion, onSnapshotU
     const dir = (cwdInput ?? rosterCwd ?? snap?.cwd ?? "").trim();
     if (!dir || starting) return;
     setStarting(true);
+    setStartError(null);
     try {
       apply(await api.startAcpSession(id, dir, allowTool));
       stick.current = true;
       await refresh();
     } catch (e) {
-      toast(errText(e), true);
+      setStartError(errText(e));
     } finally {
       setStarting(false);
     }
@@ -127,6 +132,33 @@ export function AgentChatView({ profile, state, version, acpVersion, onSnapshotU
   const accentStyle = { "--accent": profile.accent } as CSSProperties;
   const running = ui === "idle" || ui === "working";
   const folder = cwd ?? rosterCwd;
+  const canStart = !starting && !!(cwdInput ?? rosterCwd ?? snap?.cwd ?? "").trim();
+  const endedWithTranscript = ui === "stopped" && messages.length > 0;
+  const startErr = startError ?? snap?.error ?? null;
+
+  const launchFields = (
+    <>
+      <label className="field launch-field">
+        <span className="label">Working directory</span>
+        <input
+          className="input mono"
+          placeholder={DEFAULT_CWD}
+          value={cwdInput ?? rosterCwd ?? snap?.cwd ?? ""}
+          onChange={(e) => setCwdInput(e.target.value)}
+        />
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={allowTool} onChange={(e) => setAllowTool(e.target.checked)} />
+        <span>
+          Auto-approve <code>groupchait</code> room tool <span className="hint">(shell/file permissions stay manual)</span>
+        </span>
+      </label>
+      <button className="btn primary start" disabled={!canStart} onClick={() => void start()}>
+        {starting ? <span className="spinner" aria-hidden="true" /> : null}
+        {starting ? "Starting…" : endedWithTranscript ? "Restart Copilot ACP Session" : "Start Copilot ACP Session"}
+      </button>
+    </>
+  );
 
   return (
     <div className="agent-chat" style={accentStyle}>
@@ -166,40 +198,35 @@ export function AgentChatView({ profile, state, version, acpVersion, onSnapshotU
         </div>
       </header>
 
-      {ui === "stopped" ? (
+      {ui === "stopped" && !endedWithTranscript ? (
         <div className="launch-wrap">
           <section className="card launch enter">
             <Avatar seed={profile.id} accent={profile.accent} size={72} />
             <h2>@{profile.displayName}</h2>
             <p className="muted persona">{profile.personalityPrompt.length > 180 ? `${profile.personalityPrompt.slice(0, 180)}…` : profile.personalityPrompt}</p>
-            {snap?.error ? (
+            {startErr ? (
               <div className="banner error" role="alert">
-                {snap.error}
+                {startErr}
               </div>
             ) : null}
-            <label className="field launch-field">
-              <span className="label">Working directory</span>
-              <input
-                className="input mono"
-                placeholder={DEFAULT_CWD}
-                value={cwdInput ?? rosterCwd ?? snap?.cwd ?? ""}
-                onChange={(e) => setCwdInput(e.target.value)}
-              />
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={allowTool} onChange={(e) => setAllowTool(e.target.checked)} />
-              <span>
-                Auto-approve <code>groupchait</code> room tool <span className="hint">(shell/file permissions stay manual)</span>
-              </span>
-            </label>
-            <button className="btn primary start" disabled={starting || !(cwdInput ?? rosterCwd ?? snap?.cwd ?? "").trim()} onClick={() => void start()}>
-              {starting ? <span className="spinner" aria-hidden="true" /> : null}
-              {starting ? "Starting…" : "Start Copilot ACP Session"}
-            </button>
+            {launchFields}
           </section>
         </div>
       ) : (
         <>
+          {ui === "starting" ? (
+            <div className="banner" role="status">
+              <span className="spinner" aria-hidden="true" /> Starting Copilot ACP…{" "}
+              <button className="btn small danger" onClick={() => act(() => api.stopAcpSession(id))}>
+                Stop / Cancel
+              </button>
+            </div>
+          ) : null}
+          {ui === "starting" && startErr ? (
+            <div className="banner error" role="alert">
+              {startErr}
+            </div>
+          ) : null}
           <div
             className="chat-thread"
             ref={listRef}
@@ -276,6 +303,18 @@ export function AgentChatView({ profile, state, version, acpVersion, onSnapshotU
               </section>
             ))}
           </div>
+
+          {endedWithTranscript ? (
+            <section className="card launch ended">
+              <b>Session ended</b>
+              {startErr ? (
+                <div className="banner error" role="alert">
+                  {startErr}
+                </div>
+              ) : null}
+              {launchFields}
+            </section>
+          ) : null}
 
           {running ? (
             <footer className="composer">

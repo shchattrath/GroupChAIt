@@ -166,6 +166,24 @@ export function useAppState(openProfileId: string | null = null) {
   return { state, error, live, refresh, version, acpVersions, onSnapshotUpdated };
 }
 
+export function ConfirmButton({ label, confirmLabel, onConfirm, className = "btn", ariaLabel }: { label: string; confirmLabel: string; onConfirm: () => void; className?: string; ariaLabel?: string }) {
+  const [armed, setArmed] = useState(false);
+  return armed ? (
+    <span className="row tight">
+      <button type="button" className="btn danger" onClick={() => { setArmed(false); onConfirm(); }}>
+        {confirmLabel}
+      </button>
+      <button type="button" className="btn" onClick={() => setArmed(false)}>
+        Cancel
+      </button>
+    </span>
+  ) : (
+    <button type="button" className={className} aria-label={ariaLabel} onClick={() => setArmed(true)}>
+      {label}
+    </button>
+  );
+}
+
 export function Drawer({ title, subtitle, onClose, children }: { title: string; subtitle?: ReactNode; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -222,8 +240,9 @@ export function GitDrawer({ cwd, onClose, onToast }: { cwd: string; onClose: () 
       </div>
       {err ? <p className="error-text">{err}</p> : null}
       {!sum && !err ? <p className="muted">Reading git state…</p> : null}
-      {sum && !sum.isGitRepo ? <p className="muted">Not a git repository.</p> : null}
-      {sum?.isGitRepo ? (
+      {sum && !sum.isGitRepo && !sum.timedOut ? <p className="muted">Not a git repository.</p> : null}
+      {sum?.timedOut ? <p className="error-text">Git timed out. The working tree state could not be read.</p> : null}
+      {sum?.isGitRepo && !sum.timedOut ? (
         <>
           <section className="block">
             <h3>Branch</h3>
