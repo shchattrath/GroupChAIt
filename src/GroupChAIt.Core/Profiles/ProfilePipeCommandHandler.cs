@@ -8,7 +8,8 @@ namespace GroupChAIt.Core.Profiles;
 public sealed class ProfilePipeCommandHandler(
   ProfileConnectionRegistry connections,
   IRoomRepository rooms,
-  RoomEventNotifier notifier)
+  RoomEventNotifier notifier,
+  RoomSignalWriter? signalWriter = null)
   : IPipeCommandHandler
 {
   public async ValueTask<PipeCommandResult> HandleAsync(
@@ -394,6 +395,16 @@ public sealed class ProfilePipeCommandHandler(
           targets),
         cancellationToken);
       notifier.Pulse();
+      if (!sent.Duplicate)
+      {
+        signalWriter?.Write(new RoomSignal(
+          sent.Cursor,
+          state.Profile.Id,
+          kind!,
+          targetIds,
+          DateTimeOffset.UtcNow));
+      }
+
       return Success(
         command,
         new

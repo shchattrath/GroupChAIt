@@ -10,6 +10,8 @@ internal sealed class LocalAppHost : IAsyncDisposable
     new(GroupChAItPaths.DatabasePath);
   private readonly SqliteRoomRepository _rooms =
     new(GroupChAItPaths.DatabasePath);
+  private readonly RoomSignalWriter _signals =
+    new(GroupChAItPaths.SignalDirectory);
   private readonly CancellationTokenSource _stop = new();
   private FileStream? _singleHostLock;
   private Task? _runTask;
@@ -51,7 +53,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
     var host = new GroupChAItPipeHost(
       PipeNameProvider.GetCurrentUserName(),
       new ProfileBridgeHandshakeValidator(_profiles, Connections),
-      new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged),
+      new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged, _signals),
       error => Console.Error.WriteLine(error),
       Connections);
     _runTask = Task.Run(
@@ -116,6 +118,16 @@ internal sealed class LocalAppHost : IAsyncDisposable
         targets),
       cancellationToken);
     RoomChanged.Pulse();
+    if (!sent.Duplicate)
+    {
+      _signals.Write(new RoomSignal(
+        sent.Cursor,
+        null,
+        kind,
+        targetProfileIds,
+        DateTimeOffset.UtcNow));
+    }
+
     return sent;
   }
 

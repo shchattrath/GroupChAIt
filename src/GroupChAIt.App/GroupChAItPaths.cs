@@ -12,6 +12,9 @@ internal static class GroupChAItPaths
   public static string ConfigDirectory { get; } =
     Path.Combine(DataDirectory, "configs");
 
+  public static string SignalDirectory { get; } =
+    Path.Combine(DataDirectory, "signals");
+
   public static string McpBridgePath { get; } =
     Path.Combine(AppContext.BaseDirectory, "GroupChAIt.McpBridge.exe");
 }
