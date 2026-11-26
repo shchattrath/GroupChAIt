@@ -49,9 +49,6 @@ public partial class App : Application
             await _localHost.StartAsync();
         }
         catch (Exception error)
-          when (error is InvalidOperationException or IOException or
-                UnauthorizedAccessException or
-                Microsoft.Data.Sqlite.SqliteException)
         {
             HostStartupError = error.Message;
             Console.Error.WriteLine(error);

@@ -1,0 +1,960 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Channels;
+using GroupChAIt.Core.Connections;
+using GroupChAIt.Core.Profiles;
+using GroupChAIt.Core.Rooms;
+
+namespace GroupChAIt.Core.Web;
+
+public sealed record LocalWebApiOptions(
+  string WwwRoot,
+  IProfileRepository Profiles,
+  IRoomRepository Rooms,
+  ProfileConnectionRegistry Connections,
+  RoomEventNotifier RoomChanged,
+  RoomSignalWriter Signals,
+  CopilotConnectionConfigWriter ConfigWriter,
+  string BridgePath,
+  string PipeName,
+  string DbPath,
+  string DoorbellPath,
+  bool HostReady = true,
+  string? HostError = null,
+  Func<string, Task>? OpenFolder = null);
+
+// Loopback-only HTTP + SSE API and static file host for the WebView2 UI.
+public sealed class LocalWebApiServer : IAsyncDisposable
+{
+  private const int MaxBodyBytes = 64 * 1024;
+  private const string TokenEnvName = "GROUPCHAIT_PROFILE_TOKEN";
+  private static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(3);
+  private static readonly TimeSpan KeepAlive = TimeSpan.FromSeconds(15);
+
+  private static readonly Dictionary<string, string> MimeTypes =
+    new(StringComparer.OrdinalIgnoreCase)
+    {
+      [".html"] = "text/html; charset=utf-8",
+      [".js"] = "text/javascript; charset=utf-8",
+      [".mjs"] = "text/javascript; charset=utf-8",
+      [".css"] = "text/css; charset=utf-8",
+      [".svg"] = "image/svg+xml",
+      [".png"] = "image/png",
+      [".json"] = "application/json; charset=utf-8",
+      [".ico"] = "image/x-icon",
+      [".map"] = "application/json; charset=utf-8",
+      [".woff2"] = "font/woff2"
+    };
+
+  private readonly LocalWebApiOptions _options;
+  private readonly string _wwwRoot;
+  private readonly CancellationTokenSource _stop = new();
+  private readonly object _pauseGate = new();
+  private HttpListener? _listener;
+  private Task? _acceptLoop;
+  private bool _roomPaused;
+  private IReadOnlyList<string> _pausedProfileIds = [];
+
+  public LocalWebApiServer(LocalWebApiOptions options)
+  {
+    _options = options;
+    _wwwRoot = Path.GetFullPath(options.WwwRoot);
+  }
+
+  public string? BaseUrl { get; private set; }
+
+  public void Start()
+  {
+    if (_listener is not null)
+    {
+      throw new InvalidOperationException("The web server is already started.");
+    }
+
+    for (var attempt = 0; attempt < 5; attempt++)
+    {
+      var probe = new TcpListener(IPAddress.Loopback, 0);
+      probe.Start();
+      var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+      probe.Stop();
+
+      var listener = new HttpListener();
+      listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+      try
+      {
+        listener.Start();
+      }
+      catch (HttpListenerException) when (attempt < 4)
+      {
+        listener.Close();
+        continue;
+      }
+
+      _listener = listener;
+      BaseUrl = $"http://127.0.0.1:{port}/";
+      _acceptLoop = Task.Run(AcceptLoopAsync);
+      return;
+    }
+  }
+
+  public async ValueTask DisposeAsync()
+  {
+    _stop.Cancel();
+    try
+    {
+      _listener?.Close();
+    }
+    catch (ObjectDisposedException)
+    {
+    }
+
+    if (_acceptLoop is not null)
+    {
+      await _acceptLoop.ConfigureAwait(false);
+    }
+
+    _stop.Dispose();
+  }
+
+  private async Task AcceptLoopAsync()
+  {
+    var listener = _listener!;
+    while (!_stop.IsCancellationRequested)
+    {
+      HttpListenerContext context;
+      try
+      {
+        context = await listener.GetContextAsync().ConfigureAwait(false);
+      }
+      catch (Exception error) when (
+        error is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+      {
+        return;
+      }
+
+      _ = Task.Run(() => HandleAsync(context));
+    }
+  }
+
+  private async Task HandleAsync(HttpListenerContext context)
+  {
+    var response = context.Response;
+    try
+    {
+      if (!IsTrustedRequest(context.Request))
+      {
+        await WriteJsonAsync(response, 403, new { error = "Forbidden." });
+        return;
+      }
+
+      var path = context.Request.Url?.AbsolutePath ?? "/";
+      if (path.StartsWith("/api/", StringComparison.Ordinal))
+      {
+        await HandleApiAsync(context, path);
+      }
+      else if (context.Request.HttpMethod is "GET" or "HEAD")
+      {
+        await ServeStaticAsync(context, path);
+      }
+      else
+      {
+        await WriteJsonAsync(response, 405, new { error = "Method not allowed." });
+      }
+    }
+    catch (ProfileValidationException error)
+    {
+      await TryWriteErrorAsync(response, 400, error.Message);
+    }
+    catch (ArgumentException error)
+    {
+      await TryWriteErrorAsync(response, 400, error.Message);
+    }
+    catch (JsonException)
+    {
+      await TryWriteErrorAsync(response, 400, "Request body is not valid JSON.");
+    }
+    catch (ProfileConflictException error)
+    {
+      await TryWriteErrorAsync(response, 409, error.Message);
+    }
+    catch (Exception error) when (
+      error is HttpListenerException or ObjectDisposedException or OperationCanceledException)
+    {
+    }
+    catch (Exception error)
+    {
+      Console.Error.WriteLine(error);
+      await TryWriteErrorAsync(response, 500, "Internal error.");
+    }
+    finally
+    {
+      try
+      {
+        response.Close();
+      }
+      catch (Exception error) when (
+        error is HttpListenerException or ObjectDisposedException)
+      {
+      }
+    }
+  }
+
+  // Blocks DNS-rebinding (Host) and cross-site writes from other local pages (Origin).
+  private bool IsTrustedRequest(HttpListenerRequest request)
+  {
+    var expectedHost = new Uri(BaseUrl!).Authority;
+    if (!string.Equals(request.Headers["Host"], expectedHost, StringComparison.OrdinalIgnoreCase))
+    {
+      return false;
+    }
+
+    var origin = request.Headers["Origin"];
+    return string.IsNullOrEmpty(origin) ||
+      string.Equals(origin, $"http://{expectedHost}", StringComparison.OrdinalIgnoreCase);
+  }
+
+  private async Task HandleApiAsync(HttpListenerContext context, string path)
+  {
+    var request = context.Request;
+    var response = context.Response;
+    var method = request.HttpMethod;
+    var segments = path["/api/".Length..]
+      .Split('/', StringSplitOptions.RemoveEmptyEntries)
+      .Select(Uri.UnescapeDataString)
+      .ToArray();
+    var ct = _stop.Token;
+
+    switch (segments)
+    {
+      case ["state"] when method == "GET":
+        await WriteJsonAsync(response, 200, await BuildStateAsync(ct));
+        return;
+
+      case ["stream"] when method == "GET":
+        await StreamAsync(response, ct);
+        return;
+
+      case ["profiles"] when method == "POST":
+      {
+        var body = await ReadBodyAsync<ProfileBody>(request, ct);
+        var created = await _options.Profiles.CreateAsync(ToInput(body), ct);
+        try
+        {
+          await _options.ConfigWriter.WriteAsync(
+            created.Profile.Id,
+            _options.BridgePath,
+            created.RawToken,
+            ct);
+        }
+        catch
+        {
+          await _options.Profiles.DeleteAsync(created.Profile.Id, CancellationToken.None);
+          throw;
+        }
+
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 201, ProfileWithConnection(created.Profile));
+        return;
+      }
+
+      case ["profiles", var id] when method == "PUT":
+      {
+        var body = await ReadBodyAsync<ProfileBody>(request, ct);
+        var updated = await _options.Profiles.UpdateAsync(id, ToInput(body), ct);
+        if (updated is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Profile not found." });
+          return;
+        }
+
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, ProfileWithConnection(updated));
+        return;
+      }
+
+      case ["profiles", var id] when method == "DELETE":
+      {
+        _ = _options.ConfigWriter.GetPath(id);
+        if (!await _options.Profiles.DeleteAsync(id, ct))
+        {
+          await WriteJsonAsync(response, 404, new { error = "Profile not found." });
+          return;
+        }
+
+        _options.Connections.Revoke(id);
+        _options.ConfigWriter.Delete(id);
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, new { deleted = true });
+        return;
+      }
+
+      case ["profiles", var id, "regenerate"] when method == "POST":
+      {
+        _ = _options.ConfigWriter.GetPath(id);
+        var profile = await FindProfileAsync(id, ct);
+        var token = profile is null
+          ? null
+          : await _options.Profiles.RegenerateTokenAsync(id, ct);
+        if (profile is null || token is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Profile not found." });
+          return;
+        }
+
+        _options.Connections.Revoke(id);
+        await _options.ConfigWriter.WriteAsync(id, _options.BridgePath, token, ct);
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, ProfileWithConnection(profile));
+        return;
+      }
+
+      case ["profiles", var id, "config"] when method == "GET":
+      {
+        if (await FindProfileAsync(id, ct) is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Profile not found." });
+          return;
+        }
+
+        await WriteJsonAsync(response, 200, await DescribeConfigAsync(id, ct));
+        return;
+      }
+
+      case ["room", "send"] when method == "POST":
+        await SendAsync(response, await ReadBodyAsync<SendBody>(request, ct), ct);
+        return;
+
+      case ["room", "notes"] when method == "POST":
+      {
+        var body = await ReadBodyAsync<NoteBody>(request, ct);
+        var note = await _options.Rooms.SetNoteAsync(
+          body.Key ?? "",
+          body.Content ?? "",
+          "You",
+          ct);
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, note);
+        return;
+      }
+
+      case ["room", "notes", var key] when method == "DELETE":
+      {
+        if (!RoomInputParser.IsValidNoteKey(key))
+        {
+          await WriteJsonAsync(response, 400, new { error = "Invalid note key." });
+          return;
+        }
+
+        if (!await _options.Rooms.DeleteNoteAsync(key, ct))
+        {
+          await WriteJsonAsync(response, 404, new { error = "Note not found." });
+          return;
+        }
+
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, new { deleted = true });
+        return;
+      }
+
+      case ["room", "pause"] when method == "POST":
+      {
+        var body = await ReadBodyAsync<PauseBody>(request, ct);
+        if (body.RoomPaused is null)
+        {
+          await WriteJsonAsync(response, 400, new { error = "roomPaused is required." });
+          return;
+        }
+
+        var paused = (body.PausedProfileIds ?? [])
+          .Distinct(StringComparer.Ordinal)
+          .ToArray();
+        lock (_pauseGate)
+        {
+          _roomPaused = body.RoomPaused.Value;
+          _pausedProfileIds = paused;
+          _options.Signals.UpdatePauseState(_roomPaused, paused);
+        }
+
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(
+          response,
+          200,
+          new { roomPaused = body.RoomPaused.Value, pausedProfileIds = paused });
+        return;
+      }
+
+      case ["workspace", "git-summary"] when method == "GET":
+      {
+        var cwd = request.QueryString["cwd"];
+        if (!TryValidateDirectory(cwd))
+        {
+          await WriteJsonAsync(response, 400, new { error = "cwd must be an existing local directory." });
+          return;
+        }
+
+        await WriteJsonAsync(response, 200, await GitSummaryAsync(cwd!, ct));
+        return;
+      }
+
+      case ["workspace", "open"] when method == "POST":
+      {
+        var body = await ReadBodyAsync<OpenBody>(request, ct);
+        if (!TryValidateDirectory(body.Cwd))
+        {
+          await WriteJsonAsync(response, 400, new { error = "cwd must be an existing local directory." });
+          return;
+        }
+
+        await (_options.OpenFolder ?? OpenInExplorerAsync)(Path.GetFullPath(body.Cwd!));
+        await WriteJsonAsync(response, 200, new { opened = true });
+        return;
+      }
+
+      default:
+        await WriteJsonAsync(response, 404, new { error = "Not found." });
+        return;
+    }
+  }
+
+  private async Task<object> BuildStateAsync(CancellationToken ct)
+  {
+    var profiles = await _options.Profiles.ListAsync(ct);
+    var events = await _options.Rooms.ListRecentAsync(200, ct);
+    var notes = await _options.Rooms.ListNotesAsync(ct);
+    var dbSize = File.Exists(_options.DbPath) ? new FileInfo(_options.DbPath).Length : 0L;
+    bool roomPaused;
+    IReadOnlyList<string> pausedIds;
+    lock (_pauseGate)
+    {
+      roomPaused = _roomPaused;
+      pausedIds = _pausedProfileIds;
+    }
+
+    return new
+    {
+      hostReady = _options.HostReady,
+      hostError = _options.HostError,
+      pipeName = _options.PipeName,
+      dbPath = _options.DbPath,
+      dbSizeBytes = dbSize,
+      doorbellInstalled = File.Exists(_options.DoorbellPath),
+      doorbellPath = _options.DoorbellPath,
+      roomPaused,
+      pausedProfileIds = pausedIds,
+      profiles = profiles.Select(ProfileDto).ToArray(),
+      roster = _options.Connections.GetJoinedConnections().Select(item => new
+      {
+        profileId = item.Profile.Id,
+        name = item.Profile.DisplayName,
+        accent = item.Profile.Accent,
+        cwd = item.Cwd,
+        status = item.Status,
+        clientKind = item.Connection.ClientKind,
+        joinedAt = item.JoinedAt
+      }).ToArray(),
+      events,
+      notes
+    };
+  }
+
+  private object ProfileDto(AgentProfile profile)
+  {
+    var connection = _options.ConfigWriter.Describe(profile.Id);
+    return new
+    {
+      id = profile.Id,
+      displayName = profile.DisplayName,
+      accent = profile.Accent,
+      personalityPrompt = profile.PersonalityPrompt,
+      promptUpdatedAt = profile.PromptUpdatedAt,
+      createdAt = profile.CreatedAt,
+      configPath = connection.ConfigPath,
+      configExists = File.Exists(connection.ConfigPath),
+      command = connection.Command,
+      allowToolCommand = AllowToolCommand(connection.Command)
+    };
+  }
+
+  private object ProfileWithConnection(AgentProfile profile)
+  {
+    var connection = _options.ConfigWriter.Describe(profile.Id);
+    return new
+    {
+      profile = ProfileDto(profile),
+      connection = new
+      {
+        configPath = connection.ConfigPath,
+        configExists = File.Exists(connection.ConfigPath),
+        command = connection.Command,
+        allowToolCommand = AllowToolCommand(connection.Command),
+        clientKind = connection.ClientKind
+      }
+    };
+  }
+
+  private static string AllowToolCommand(string command)
+  {
+    return command + " --allow-tool \"groupchait\"";
+  }
+
+  private async Task<AgentProfile?> FindProfileAsync(string id, CancellationToken ct)
+  {
+    return (await _options.Profiles.ListAsync(ct))
+      .FirstOrDefault(profile => profile.Id == id);
+  }
+
+  private async Task<object> DescribeConfigAsync(string id, CancellationToken ct)
+  {
+    var connection = _options.ConfigWriter.Describe(id);
+    var exists = File.Exists(connection.ConfigPath);
+    string? redacted = null;
+    if (exists)
+    {
+      try
+      {
+        var node = JsonNode.Parse(await File.ReadAllTextAsync(connection.ConfigPath, ct));
+        Redact(node);
+        redacted = node?.ToJsonString(        new JsonSerializerOptions
+                {
+                  WriteIndented = true,
+                  Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                });
+      }
+      catch (JsonException)
+      {
+        redacted = null;
+      }
+    }
+
+    return new
+    {
+      configPath = connection.ConfigPath,
+      exists,
+      command = connection.Command,
+      allowToolCommand = AllowToolCommand(connection.Command),
+      redactedJson = redacted
+    };
+  }
+
+  private static void Redact(JsonNode? node)
+  {
+    switch (node)
+    {
+      case JsonObject obj:
+        foreach (var key in obj.Select(pair => pair.Key).ToArray())
+        {
+          if (key == TokenEnvName)
+          {
+            obj[key] = "<redacted>";
+          }
+          else
+          {
+            Redact(obj[key]);
+          }
+        }
+
+        break;
+      case JsonArray array:
+        foreach (var item in array)
+        {
+          Redact(item);
+        }
+
+        break;
+    }
+  }
+
+  private async Task SendAsync(
+    HttpListenerResponse response,
+    SendBody body,
+    CancellationToken ct)
+  {
+    var parsed = RoomInputParser.Parse(body.Body ?? "");
+    if (parsed is not ParsedMessage message)
+    {
+      await WriteJsonAsync(response, 400, new { error = "Message body is required and cannot be a slash command." });
+      return;
+    }
+
+    var joined = _options.Connections.GetJoinedConnections();
+    var targets = new List<RoomTargetInput>();
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+
+    void AddTarget(AgentProfile profile)
+    {
+      if (seen.Add(profile.Id))
+      {
+        targets.Add(new RoomTargetInput(profile.Id, profile.DisplayName, profile.Accent));
+      }
+    }
+
+    if (body.TargetProfileIds is { Count: > 0 })
+    {
+      foreach (var targetId in body.TargetProfileIds)
+      {
+        var match = joined.FirstOrDefault(item => item.Profile.Id == targetId);
+        if (match is null)
+        {
+          await WriteJsonAsync(response, 400, new { error = $"Target profile '{targetId}' is not connected." });
+          return;
+        }
+
+        AddTarget(match.Profile);
+      }
+    }
+    else
+    {
+      if (message.MentionsEveryone)
+      {
+        foreach (var item in joined)
+        {
+          AddTarget(item.Profile);
+        }
+      }
+
+      foreach (var handle in message.MentionedHandles)
+      {
+        var match = joined.FirstOrDefault(item =>
+          string.Equals(item.Profile.DisplayName, handle, StringComparison.OrdinalIgnoreCase));
+        if (match is not null)
+        {
+          AddTarget(match.Profile);
+        }
+      }
+    }
+
+    var allConnected = joined.Count > 0 && joined.All(item => seen.Contains(item.Profile.Id));
+    var isBroadcast = targets.Count == 0 || allConnected;
+    var sent = await _options.Rooms.SendAsync(
+      new RoomSendInput(
+        Guid.NewGuid().ToString("N"),
+        "human",
+        null,
+        "You",
+        "#7B68EE",
+        null,
+        RoomEventKinds.Message,
+        message.Body,
+        body.ReplyToEventId,
+        targets),
+      ct);
+    _options.RoomChanged.Pulse();
+    if (!sent.Duplicate)
+    {
+      _options.Signals.Write(new RoomSignal(
+        sent.Cursor,
+        null,
+        RoomEventKinds.Message,
+        targets.Select(target => target.ProfileId).ToArray(),
+        DateTimeOffset.UtcNow,
+        IsBroadcast: isBroadcast));
+    }
+
+    await WriteJsonAsync(response, 200, new
+    {
+      eventId = sent.EventId,
+      cursor = sent.Cursor,
+      duplicate = sent.Duplicate,
+      targetProfileIds = targets.Select(target => target.ProfileId).ToArray(),
+      isBroadcast
+    });
+  }
+
+  private async Task StreamAsync(HttpListenerResponse response, CancellationToken serverToken)
+  {
+    response.StatusCode = 200;
+    response.ContentType = "text/event-stream";
+    response.SendChunked = true;
+    response.Headers["Cache-Control"] = "no-cache";
+
+    var signal = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+    {
+      FullMode = BoundedChannelFullMode.DropWrite
+    });
+    void OnChanged(object? sender, EventArgs args) => signal.Writer.TryWrite(true);
+    _options.Connections.Changed += OnChanged;
+    _options.RoomChanged.Changed += OnChanged;
+
+    try
+    {
+      var output = response.OutputStream;
+      await WriteChunkAsync(output, ": connected\n\n", serverToken);
+      while (!serverToken.IsCancellationRequested)
+      {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
+        wait.CancelAfter(KeepAlive);
+        string chunk;
+        try
+        {
+          await signal.Reader.ReadAsync(wait.Token);
+          chunk = "data: {\"type\":\"refresh\"}\n\n";
+        }
+        catch (OperationCanceledException) when (!serverToken.IsCancellationRequested)
+        {
+          chunk = ": keepalive\n\n";
+        }
+
+        await WriteChunkAsync(output, chunk, serverToken);
+      }
+    }
+    catch (Exception error) when (
+      error is HttpListenerException or IOException or ObjectDisposedException or OperationCanceledException)
+    {
+    }
+    finally
+    {
+      _options.Connections.Changed -= OnChanged;
+      _options.RoomChanged.Changed -= OnChanged;
+    }
+  }
+
+  private static async Task WriteChunkAsync(Stream output, string text, CancellationToken ct)
+  {
+    await output.WriteAsync(Encoding.UTF8.GetBytes(text), ct);
+    await output.FlushAsync(ct);
+  }
+
+  private async Task ServeStaticAsync(HttpListenerContext context, string requestPath)
+  {
+    var relative = Uri.UnescapeDataString(requestPath).TrimStart('/', '\\');
+    if (relative.Contains(':') || relative.Contains('\0'))
+    {
+      await WriteTextAsync(context.Response, 404, "Not found.");
+      return;
+    }
+
+    var filePath = ResolveInsideRoot(relative.Length == 0 ? "index.html" : relative);
+    if (filePath is null || !File.Exists(filePath))
+    {
+      // Paths with a file extension are assets; anything else is an SPA route.
+      var fallback = Path.HasExtension(relative) ? null : ResolveInsideRoot("index.html");
+      if (fallback is null || !File.Exists(fallback))
+      {
+        await WriteTextAsync(context.Response, 404, "Not found.");
+        return;
+      }
+
+      filePath = fallback;
+    }
+
+    var bytes = await File.ReadAllBytesAsync(filePath, _stop.Token);
+    var response = context.Response;
+    response.StatusCode = 200;
+    response.ContentType = MimeTypes.GetValueOrDefault(
+      Path.GetExtension(filePath),
+      "application/octet-stream");
+    response.ContentLength64 = bytes.Length;
+    if (context.Request.HttpMethod != "HEAD")
+    {
+      await response.OutputStream.WriteAsync(bytes, _stop.Token);
+    }
+  }
+
+  private string? ResolveInsideRoot(string relative)
+  {
+    try
+    {
+      var full = Path.GetFullPath(Path.Combine(_wwwRoot, relative));
+      return full.StartsWith(_wwwRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+        ? full
+        : null;
+    }
+    catch (ArgumentException)
+    {
+      return null;
+    }
+  }
+
+  private static bool TryValidateDirectory(string? cwd)
+  {
+    return !string.IsNullOrWhiteSpace(cwd) &&
+      cwd.IndexOf('\0') < 0 &&
+      Path.IsPathFullyQualified(cwd) &&
+      !cwd.StartsWith(@"\\", StringComparison.Ordinal) &&
+      Directory.Exists(cwd);
+  }
+
+  private static Task OpenInExplorerAsync(string cwd)
+  {
+    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{cwd}\"") { UseShellExecute = true })?.Dispose();
+    return Task.CompletedTask;
+  }
+
+  private static async Task<object> GitSummaryAsync(string cwd, CancellationToken ct)
+  {
+    var inside = await RunGitAsync(cwd, ["rev-parse", "--is-inside-work-tree"], ct);
+    if (inside is not { ExitCode: 0 } || inside.Output.Trim() != "true")
+    {
+      return new { isGitRepo = false, branch = (string?)null, status = "", diffStat = "" };
+    }
+
+    var branch = await RunGitAsync(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], ct);
+    var status = await RunGitAsync(cwd, ["status", "--short"], ct);
+    var diff = await RunGitAsync(cwd, ["diff", "--stat"], ct);
+    return new
+    {
+      isGitRepo = true,
+      branch = branch?.ExitCode == 0 ? branch.Output.Trim() : null,
+      status = status?.Output.TrimEnd() ?? "",
+      diffStat = diff?.Output.TrimEnd() ?? ""
+    };
+  }
+
+  private sealed record GitResult(int ExitCode, string Output);
+
+  private static async Task<GitResult?> RunGitAsync(
+    string cwd,
+    string[] args,
+    CancellationToken ct)
+  {
+    var info = new ProcessStartInfo("git")
+    {
+      RedirectStandardOutput = true,
+      RedirectStandardError = true,
+      UseShellExecute = false,
+      CreateNoWindow = true,
+      StandardOutputEncoding = Encoding.UTF8
+    };
+    foreach (var arg in new[] { "-C", cwd, "-c", "core.fsmonitor=false" }.Concat(args))
+    {
+      info.ArgumentList.Add(arg);
+    }
+
+    info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+    info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+
+    Process process;
+    try
+    {
+      process = Process.Start(info)!;
+    }
+    catch (System.ComponentModel.Win32Exception)
+    {
+      return null;
+    }
+
+    using (process)
+    {
+      using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+      timeout.CancelAfter(GitTimeout);
+      var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+      var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+      try
+      {
+        await process.WaitForExitAsync(timeout.Token);
+        return new GitResult(process.ExitCode, await stdout);
+      }
+      catch (OperationCanceledException)
+      {
+        process.Kill(entireProcessTree: true);
+        ct.ThrowIfCancellationRequested();
+        return null;
+      }
+      finally
+      {
+        _ = stderr.ContinueWith(_ => { }, TaskScheduler.Default);
+      }
+    }
+  }
+
+  private static ProfileInput ToInput(ProfileBody body)
+  {
+    return new ProfileInput(
+      body.DisplayName ?? "",
+      body.Accent ?? "",
+      body.PersonalityPrompt ?? "");
+  }
+
+  private static async Task<T> ReadBodyAsync<T>(HttpListenerRequest request, CancellationToken ct)
+    where T : new()
+  {
+    if (!request.HasEntityBody)
+    {
+      return new T();
+    }
+
+    if (request.ContentLength64 > MaxBodyBytes)
+    {
+      throw new ArgumentException("Request body is too large.");
+    }
+
+    using var buffer = new MemoryStream();
+    var chunk = new byte[4096];
+    int read;
+    while ((read = await request.InputStream.ReadAsync(chunk, ct)) > 0)
+    {
+      buffer.Write(chunk, 0, read);
+      if (buffer.Length > MaxBodyBytes)
+      {
+        throw new ArgumentException("Request body is too large.");
+      }
+    }
+
+    return JsonSerializer.Deserialize<T>(buffer.ToArray(), JsonSerializerOptions.Web) ?? new T();
+  }
+
+  private static async Task WriteJsonAsync(HttpListenerResponse response, int status, object payload)
+  {
+    var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonSerializerOptions.Web);
+    response.StatusCode = status;
+    response.ContentType = "application/json; charset=utf-8";
+    response.Headers["Cache-Control"] = "no-store";
+    response.ContentLength64 = bytes.Length;
+    await response.OutputStream.WriteAsync(bytes);
+  }
+
+  private static async Task WriteTextAsync(HttpListenerResponse response, int status, string text)
+  {
+    var bytes = Encoding.UTF8.GetBytes(text);
+    response.StatusCode = status;
+    response.ContentType = "text/plain; charset=utf-8";
+    response.ContentLength64 = bytes.Length;
+    await response.OutputStream.WriteAsync(bytes);
+  }
+
+  private static async Task TryWriteErrorAsync(HttpListenerResponse response, int status, string message)
+  {
+    try
+    {
+      await WriteJsonAsync(response, status, new { error = message });
+    }
+    catch (Exception error) when (
+      error is HttpListenerException or InvalidOperationException or ObjectDisposedException)
+    {
+    }
+  }
+
+  private sealed class ProfileBody
+  {
+    public string? DisplayName { get; set; }
+    public string? Accent { get; set; }
+    public string? PersonalityPrompt { get; set; }
+  }
+
+  private sealed class SendBody
+  {
+    public string? Body { get; set; }
+    public List<string>? TargetProfileIds { get; set; }
+    public string? ReplyToEventId { get; set; }
+  }
+
+  private sealed class NoteBody
+  {
+    public string? Key { get; set; }
+    public string? Content { get; set; }
+  }
+
+  private sealed class PauseBody
+  {
+    public bool? RoomPaused { get; set; }
+    public List<string>? PausedProfileIds { get; set; }
+  }
+
+  private sealed class OpenBody
+  {
+    public string? Cwd { get; set; }
+  }
+}

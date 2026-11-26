@@ -48,6 +48,15 @@
           SkipUnchangedFiles="true" />
   </Target>
 
+  <Target Name="CopyWebUi" AfterTargets="Build" Condition="Exists('..\GroupChAIt.Web\dist')">
+    <ItemGroup>
+      <WebUiOutput Include="..\GroupChAIt.Web\dist\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WebUiOutput)"
+          DestinationFiles="@(WebUiOutput->'$(OutDir)wwwroot\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
   <!-- Publish Properties -->
   <PropertyGroup>
     <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>

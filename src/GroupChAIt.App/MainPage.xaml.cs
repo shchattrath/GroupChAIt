@@ -1,38 +1,53 @@
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace GroupChAIt.App;
 
 public sealed partial class MainPage : Page
 {
+    private bool _started;
+
     public MainPage()
     {
         InitializeComponent();
     }
 
-    private void OnNavigationChanged(
-        NavigationView sender,
-        NavigationViewSelectionChangedEventArgs args)
+    private async void OnLoaded(object sender, RoutedEventArgs args)
     {
-        if (args.SelectedItem is not NavigationViewItem { Tag: string section })
+        if (_started)
         {
             return;
         }
 
-        SectionTitle.Text = section;
-        RoomPanel.Visibility =
-          section == "Room" ? Microsoft.UI.Xaml.Visibility.Visible :
-          Microsoft.UI.Xaml.Visibility.Collapsed;
-        ProfilesPanel.Visibility =
-          section == "Agents" ? Microsoft.UI.Xaml.Visibility.Visible :
-          Microsoft.UI.Xaml.Visibility.Collapsed;
-        PlaceholderPanel.Visibility =
-          section == "Health" ? Microsoft.UI.Xaml.Visibility.Visible :
-          Microsoft.UI.Xaml.Visibility.Collapsed;
-        SectionDescription.Text = section switch
+        _started = true;
+        var app = Application.Current as App;
+        var url = app?.LocalHost?.WebUiUrl;
+        if (url is null)
         {
-            "Agents" => "Saved agent identities, prompts, and generated connection configs will live here.",
-            "Health" => "Local host, bridge, protocol, and setup status will be visible here.",
-            _ => "The shared local timeline will appear here once the MCP bridge is connected."
-        };
+            ShowError(
+                "GroupChAIt could not start",
+                app?.HostStartupError ??
+                "The local room host did not start. Close and reopen GroupChAIt.");
+            return;
+        }
+
+        try
+        {
+            await WebUi.EnsureCoreWebView2Async();
+            WebUi.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            WebUi.CoreWebView2.Navigate(url);
+        }
+        catch (Exception error) when (error is InvalidOperationException or
+                                      System.Runtime.InteropServices.COMException)
+        {
+            ShowError("The web view could not start", error.Message);
+        }
+    }
+
+    private void ShowError(string title, string message)
+    {
+        StartupBar.Title = title;
+        StartupBar.Message = message;
+        StartupBar.IsOpen = true;
     }
 }

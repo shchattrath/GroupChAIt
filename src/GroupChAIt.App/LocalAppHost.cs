@@ -2,6 +2,7 @@ using GroupChAIt.Core.Connections;
 using GroupChAIt.Core.Profiles;
 using GroupChAIt.Core.Rooms;
 using GroupChAIt.Core.Transport;
+using GroupChAIt.Core.Web;
 
 namespace GroupChAIt.App;
 
@@ -16,10 +17,12 @@ internal sealed class LocalAppHost : IAsyncDisposable
   private readonly CancellationTokenSource _stop = new();
   private FileStream? _singleHostLock;
   private Task? _runTask;
+  private LocalWebApiServer? _webServer;
 
   public ProfileConnectionRegistry Connections { get; } = new();
   public RoomEventNotifier RoomChanged { get; } = new();
   public bool IsReady { get; private set; }
+  public string? WebUiUrl { get; private set; }
 
   public async Task StartAsync(CancellationToken cancellationToken = default)
   {
@@ -60,91 +63,44 @@ internal sealed class LocalAppHost : IAsyncDisposable
       Console.Error.WriteLine(error);
     }
 
+    var pipeName = PipeNameProvider.GetCurrentUserName();
     var host = new GroupChAItPipeHost(
-      PipeNameProvider.GetCurrentUserName(),
+      pipeName,
       new ProfileBridgeHandshakeValidator(_profiles, Connections),
       new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged, _signals),
       error => Console.Error.WriteLine(error),
       Connections);
+    _signals.UpdatePauseState(false);
     _runTask = Task.Run(
       () => host.RunAsync(_stop.Token),
       CancellationToken.None);
+
+    _webServer = new LocalWebApiServer(new LocalWebApiOptions(
+      Path.Combine(AppContext.BaseDirectory, "wwwroot"),
+      _profiles,
+      _rooms,
+      Connections,
+      RoomChanged,
+      _signals,
+      new CopilotConnectionConfigWriter(GroupChAItPaths.ConfigDirectory),
+      GroupChAItPaths.McpBridgePath,
+      pipeName,
+      GroupChAItPaths.DatabasePath,
+      CopilotDoorbellExtensionInstaller.GetExtensionPath()));
+    _webServer.Start();
+    WebUiUrl = _webServer.BaseUrl;
     IsReady = true;
-  }
-
-  public bool RevokeProfile(string profileId)
-  {
-    var revoked = Connections.Revoke(profileId);
-    if (revoked)
-    {
-      RoomChanged.Pulse();
-    }
-
-    return revoked;
-  }
-
-  public Task<IReadOnlyList<RoomEvent>> ListRecentAsync(
-    int limit = 100,
-    CancellationToken cancellationToken = default)
-  {
-    return _rooms.ListRecentAsync(limit, cancellationToken);
-  }
-
-  public async Task<RoomSendResult> SendHumanAsync(
-    string kind,
-    string body,
-    IReadOnlyList<string> targetProfileIds,
-    string? replyToEventId = null,
-    CancellationToken cancellationToken = default)
-  {
-    if (!IsReady)
-    {
-      throw new InvalidOperationException("The local room host is not ready.");
-    }
-
-    var joined = Connections.GetJoinedConnections()
-      .ToDictionary(item => item.Profile.Id, StringComparer.Ordinal);
-    var targets = targetProfileIds
-      .Select(targetId =>
-        joined.TryGetValue(targetId, out var connection)
-          ? new RoomTargetInput(
-            connection.Profile.Id,
-            connection.Profile.DisplayName,
-            connection.Profile.Accent)
-          : throw new InvalidOperationException(
-            $"Target profile '{targetId}' is not connected."))
-      .ToArray();
-    var sent = await _rooms.SendAsync(
-      new RoomSendInput(
-        Guid.NewGuid().ToString("N"),
-        "human",
-        null,
-        "You",
-        "#7B68EE",
-        null,
-        kind,
-        body,
-        replyToEventId,
-        targets),
-      cancellationToken);
-    RoomChanged.Pulse();
-    if (!sent.Duplicate)
-    {
-      _signals.Write(new RoomSignal(
-        sent.Cursor,
-        null,
-        kind,
-        targetProfileIds,
-        DateTimeOffset.UtcNow));
-    }
-
-    return sent;
   }
 
   public async ValueTask DisposeAsync()
   {
     _stop.Cancel();
     IsReady = false;
+
+    if (_webServer is not null)
+    {
+      await _webServer.DisposeAsync();
+    }
 
     if (_runTask is not null)
     {
