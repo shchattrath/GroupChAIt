@@ -8,6 +8,8 @@ interface Props {
   profile: Profile;
   state: AppState;
   version: number;
+  acpVersion: number;
+  onSnapshotUpdated: (s: AcpSessionSnapshot) => void;
   refresh: () => Promise<void>;
   toast: (text: string, error?: boolean) => void;
 }
@@ -24,7 +26,7 @@ export function uiState(status: string | undefined, isWorking: boolean | undefin
 
 const STATE_LABEL: Record<AgentUiState, string> = { stopped: "Stopped", starting: "Starting…", idle: "Idle", working: "Working…" };
 
-export function AgentChatView({ profile, state, version, refresh, toast }: Props) {
+export function AgentChatView({ profile, state, version, acpVersion, onSnapshotUpdated, refresh, toast }: Props) {
   const [snap, setSnap] = useState<AcpSessionSnapshot | null>(null);
   const [cwdInput, setCwdInput] = useState<string | null>(null);
   const [allowTool, setAllowTool] = useState(false);
@@ -42,15 +44,18 @@ export function AgentChatView({ profile, state, version, refresh, toast }: Props
     const n = ++seq.current;
     try {
       const s = await api.getAcpSession(id);
-      if (n === seq.current) setSnap(s);
+      if (n === seq.current) {
+        setSnap(s);
+        onSnapshotUpdated(s);
+      }
     } catch {
       /* the next SSE refresh retries */
     }
-  }, [id]);
+  }, [id, onSnapshotUpdated]);
 
   useEffect(() => {
     void load();
-  }, [load, version]);
+  }, [load, version, acpVersion]);
 
   const apply = (s: AcpSessionSnapshot) => {
     seq.current++;

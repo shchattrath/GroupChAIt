@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
-import type { AppState, GitSummary } from "../types";
+import type { AcpSessionSnapshot, AppState, GitSummary } from "../types";
 
 export type StatusKind = "ready" | "busy" | "offline";
 
@@ -83,13 +83,27 @@ export function errText(e: unknown): string {
 }
 
 /** Loads /api/state and re-fetches whenever the SSE stream reports a change. */
-export function useAppState() {
+export function useAppState(openProfileId: string | null = null) {
   const [state, setState] = useState<AppState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [version, setVersion] = useState(0);
+  const [acpVersions, setAcpVersions] = useState<Record<string, number>>({});
   const busy = useRef(false);
   const dirty = useRef(false);
+  const openId = useRef(openProfileId);
+  openId.current = openProfileId;
+
+  // Keeps the sidebar dot/permission badge live from a chat snapshot without refetching /api/state.
+  const onSnapshotUpdated = useCallback((s: AcpSessionSnapshot) => {
+    const next = { profileId: s.profileId, status: s.status, cwd: s.cwd, isWorking: s.isWorking, pendingPermissionCount: s.permissions.length, updatedAt: s.updatedAt };
+    setState((st) => {
+      if (!st) return st;
+      const list = st.acpSessions ?? [];
+      const found = list.some((a) => a.profileId === s.profileId);
+      return { ...st, acpSessions: found ? list.map((a) => (a.profileId === s.profileId ? next : a)) : [...list, next] };
+    });
+  }, []);
 
   const refresh = useCallback(async () => {
     if (busy.current) {
@@ -118,12 +132,37 @@ export function useAppState() {
       setLive(true);
       void refresh();
     };
-    es.onmessage = () => void refresh();
+    let last = 0;
+    let timer: number | undefined;
+    es.onmessage = (e) => {
+      let m: { type?: string; profileId?: string } = {};
+      try {
+        m = JSON.parse(e.data);
+      } catch {
+        /* treat as legacy refresh */
+      }
+      if (m.type === "acp" && m.profileId) {
+        const id = m.profileId;
+        setAcpVersions((v) => ({ ...v, [id]: (v[id] ?? 0) + 1 }));
+        if (id === openId.current || timer !== undefined) return;
+        // Background agent: refetch state at most once per second.
+        timer = window.setTimeout(() => {
+          timer = undefined;
+          last = Date.now();
+          void refresh();
+        }, Math.max(0, 1000 - (Date.now() - last)));
+      } else {
+        void refresh();
+      }
+    };
     es.onerror = () => setLive(false);
-    return () => es.close();
+    return () => {
+      window.clearTimeout(timer);
+      es.close();
+    };
   }, [refresh]);
 
-  return { state, error, live, refresh, version };
+  return { state, error, live, refresh, version, acpVersions, onSnapshotUpdated };
 }
 
 export function Drawer({ title, subtitle, onClose, children }: { title: string; subtitle?: ReactNode; onClose: () => void; children: ReactNode }) {

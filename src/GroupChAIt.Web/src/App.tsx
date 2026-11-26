@@ -14,9 +14,9 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 export function App() {
-  const { state, error, live, refresh, version } = useAppState();
   const [tab, setTab] = useState<Tab>("room");
   const [chatId, setChatId] = useState<string | null>(null);
+  const { state, error, live, refresh, version, acpVersions, onSnapshotUpdated } = useAppState(chatId);
   const { show, node } = useToast();
   const chatProfile = chatId ? state?.profiles.find((p) => p.id === chatId) : undefined;
 
@@ -80,7 +80,7 @@ export function App() {
         {!state ? (
           <div className="empty">{error ? `Can't reach the host: ${error}` : "Loading…"}</div>
         ) : chatProfile ? (
-          <AgentChatView profile={chatProfile} state={state} version={version} refresh={refresh} toast={show} />
+          <AgentChatView profile={chatProfile} state={state} version={version} acpVersion={acpVersions[chatProfile.id] ?? 0} onSnapshotUpdated={onSnapshotUpdated} refresh={refresh} toast={show} />
         ) : tab === "room" ? (
 
           <RoomView state={state} refresh={refresh} toast={show} />
