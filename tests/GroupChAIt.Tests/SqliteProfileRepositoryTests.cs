@@ -46,10 +46,10 @@ public sealed class SqliteProfileRepositoryTests
 
     var updated = await scope.Repository.UpdateAsync(
       created.Profile.Id,
-      new ProfileInput("Architect Prime", "#8A72FF", "Updated prompt."));
+      new ProfileInput("Architect-Prime", "#8A72FF", "Updated prompt."));
 
     Assert.NotNull(updated);
-    Assert.Equal("Architect Prime", updated.DisplayName);
+    Assert.Equal("Architect-Prime", updated.DisplayName);
     Assert.Equal("#8A72FF", updated.Accent);
     Assert.Equal("Updated prompt.", updated.PersonalityPrompt);
     Assert.True(updated.PromptUpdatedAt >= created.Profile.PromptUpdatedAt);
@@ -101,6 +101,12 @@ public sealed class SqliteProfileRepositoryTests
     await Assert.ThrowsAsync<ProfileValidationException>(() =>
       scope.Repository.CreateAsync(
         new ProfileInput("", "#29C7D8", "Prompt.")));
+    await Assert.ThrowsAsync<ProfileValidationException>(() =>
+      scope.Repository.CreateAsync(
+        new ProfileInput("has space", "#29C7D8", "Prompt.")));
+    await Assert.ThrowsAsync<ProfileValidationException>(() =>
+      scope.Repository.CreateAsync(
+        new ProfileInput("everyone", "#29C7D8", "Prompt.")));
     await Assert.ThrowsAsync<ProfileValidationException>(() =>
       scope.Repository.CreateAsync(
         new ProfileInput("Architect", "cyan", "Prompt.")));

@@ -1,0 +1,234 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace GroupChAIt.Core.Rooms;
+
+public enum AgentAvailability
+{
+  Ready,
+  Busy
+}
+
+public abstract record ParsedRoomInput;
+
+public sealed record ParsedMessage(
+  string Body,
+  IReadOnlyList<string> MentionedHandles,
+  bool MentionsEveryone) : ParsedRoomInput;
+
+public sealed record ParsedJoinCommand(
+  AgentAvailability? Availability,
+  string? Note) : ParsedRoomInput;
+
+public sealed record ParsedReadCommand(
+  long? AfterCursor,
+  int? WaitSeconds) : ParsedRoomInput;
+
+public sealed record ParsedSetStatusCommand(
+  AgentAvailability Availability,
+  string? Note) : ParsedRoomInput;
+
+public sealed record ParsedAckCommand(
+  string EventId,
+  string? Note) : ParsedRoomInput;
+
+public sealed record ParsedUnknownCommand(
+  string CommandName) : ParsedRoomInput;
+
+public sealed record ParsedInvalidCommand(
+  string CommandName,
+  string Reason) : ParsedRoomInput;
+
+public static partial class RoomInputParser
+{
+  public static ParsedRoomInput Parse(string rawInput)
+  {
+    if (string.IsNullOrWhiteSpace(rawInput))
+    {
+      return new ParsedInvalidCommand("", "Input cannot be empty.");
+    }
+
+    var trimmed = rawInput.Trim();
+    if (!trimmed.StartsWith('/'))
+    {
+      return ParseMessage(trimmed);
+    }
+
+    var (commandName, rest) = SplitFirstToken(trimmed[1..]);
+    if (string.IsNullOrWhiteSpace(commandName))
+    {
+      return new ParsedInvalidCommand("/", "Command name cannot be empty.");
+    }
+
+    return commandName.ToLowerInvariant() switch
+    {
+      "join" => ParseJoin(rest),
+      "read" => ParseRead(rest),
+      "setstatus" => ParseSetStatus(rest),
+      "ack" => ParseAck(rest),
+      _ => new ParsedUnknownCommand(commandName)
+    };
+  }
+
+  public static bool TryParseAvailability(
+    string? value,
+    out AgentAvailability availability)
+  {
+    if (string.Equals(value, "ready", StringComparison.OrdinalIgnoreCase))
+    {
+      availability = AgentAvailability.Ready;
+      return true;
+    }
+
+    if (string.Equals(value, "busy", StringComparison.OrdinalIgnoreCase))
+    {
+      availability = AgentAvailability.Busy;
+      return true;
+    }
+
+    availability = AgentAvailability.Ready;
+    return false;
+  }
+
+  public static string FormatStatus(
+    AgentAvailability availability,
+    string? note)
+  {
+    var prefix = availability == AgentAvailability.Busy ? "busy" : "ready";
+    var trimmed = note?.Trim();
+    return string.IsNullOrWhiteSpace(trimmed)
+      ? prefix
+      : $"{prefix}: {trimmed}";
+  }
+
+  private static ParsedMessage ParseMessage(string body)
+  {
+    var handles = new List<string>();
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var mentionsEveryone = false;
+
+    foreach (Match match in MentionPattern().Matches(body))
+    {
+      var handle = match.Groups[1].Value;
+      if (string.Equals(handle, "everyone", StringComparison.OrdinalIgnoreCase))
+      {
+        mentionsEveryone = true;
+        continue;
+      }
+
+      if (seen.Add(handle))
+      {
+        handles.Add(handle);
+      }
+    }
+
+    return new ParsedMessage(body, handles, mentionsEveryone);
+  }
+
+  private static ParsedRoomInput ParseJoin(string rest)
+  {
+    if (string.IsNullOrWhiteSpace(rest))
+    {
+      return new ParsedJoinCommand(null, null);
+    }
+
+    var (first, note) = SplitFirstToken(rest);
+    return TryParseAvailability(first, out var availability)
+      ? new ParsedJoinCommand(availability, EmptyToNull(note))
+      : new ParsedJoinCommand(null, rest);
+  }
+
+  private static ParsedRoomInput ParseRead(string rest)
+  {
+    if (string.IsNullOrWhiteSpace(rest))
+    {
+      return new ParsedReadCommand(null, null);
+    }
+
+    var parts = rest.Split(
+      ' ',
+      StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    if (parts.Length > 2)
+    {
+      return new ParsedInvalidCommand(
+        "read",
+        "Usage: /read [afterCursor] [waitSeconds]");
+    }
+
+    if (!long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var afterCursor))
+    {
+      return new ParsedInvalidCommand(
+        "read",
+        "afterCursor must be a non-negative integer.");
+    }
+
+    int? waitSeconds = null;
+    if (parts.Length == 2)
+    {
+      if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedWait) ||
+          parsedWait is < 0 or > 25)
+      {
+        return new ParsedInvalidCommand(
+          "read",
+          "waitSeconds must be between 0 and 25.");
+      }
+
+      waitSeconds = parsedWait;
+    }
+
+    return new ParsedReadCommand(afterCursor, waitSeconds);
+  }
+
+  private static ParsedRoomInput ParseSetStatus(string rest)
+  {
+    if (string.IsNullOrWhiteSpace(rest))
+    {
+      return new ParsedInvalidCommand(
+        "setStatus",
+        "Usage: /setStatus <ready|busy> [note]");
+    }
+
+    var (value, note) = SplitFirstToken(rest);
+    if (!TryParseAvailability(value, out var availability))
+    {
+      return new ParsedInvalidCommand(
+        "setStatus",
+        "Status must be 'ready' or 'busy'.");
+    }
+
+    return new ParsedSetStatusCommand(availability, EmptyToNull(note));
+  }
+
+  private static ParsedRoomInput ParseAck(string rest)
+  {
+    if (string.IsNullOrWhiteSpace(rest))
+    {
+      return new ParsedInvalidCommand(
+        "ack",
+        "Usage: /ack <eventId> [note]");
+    }
+
+    var (eventId, note) = SplitFirstToken(rest);
+    return new ParsedAckCommand(eventId, EmptyToNull(note));
+  }
+
+  private static (string First, string Remainder) SplitFirstToken(string text)
+  {
+    var trimmed = text.Trim();
+    var spaceIndex = trimmed.IndexOfAny([' ', '\t', '\r', '\n']);
+    if (spaceIndex < 0)
+    {
+      return (trimmed, string.Empty);
+    }
+
+    return (trimmed[..spaceIndex], trimmed[(spaceIndex + 1)..].Trim());
+  }
+
+  private static string? EmptyToNull(string text)
+  {
+    return string.IsNullOrWhiteSpace(text) ? null : text;
+  }
+
+  [GeneratedRegex(@"(?<!\w)@([A-Za-z0-9_-]+)\b", RegexOptions.CultureInvariant)]
+  private static partial Regex MentionPattern();
+}

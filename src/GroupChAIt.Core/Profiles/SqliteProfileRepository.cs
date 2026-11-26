@@ -270,6 +270,18 @@ public sealed partial class SqliteProfileRepository(string databasePath)
         "Profile name must contain between 1 and 80 characters.");
     }
 
+    if (!NamePattern().IsMatch(displayName))
+    {
+      throw new ProfileValidationException(
+        "Profile name cannot contain spaces; use letters, numbers, '-' or '_'.");
+    }
+
+    if (string.Equals(displayName, "everyone", StringComparison.OrdinalIgnoreCase))
+    {
+      throw new ProfileValidationException(
+        "Profile name 'everyone' is reserved for @everyone mentions.");
+    }
+
     if (!AccentPattern().IsMatch(accent))
     {
       throw new ProfileValidationException(
@@ -364,4 +376,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
 
   [GeneratedRegex("^#[0-9A-F]{6}$", RegexOptions.CultureInvariant)]
   private static partial Regex AccentPattern();
+
+  [GeneratedRegex("^[A-Za-z0-9_-]{1,80}$", RegexOptions.CultureInvariant)]
+  private static partial Regex NamePattern();
 }

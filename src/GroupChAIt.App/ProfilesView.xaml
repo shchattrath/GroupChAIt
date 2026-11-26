@@ -81,9 +81,9 @@
 
                 <TextBox
                     x:Name="NameBox"
-                    Header="Profile name"
+                    Header="Profile name (also your @handle, no spaces)"
                     MaxLength="80"
-                    PlaceholderText="Architect, Reviewer, Researcher..." />
+                    PlaceholderText="architect, reviewer, comedic-relief..." />
                 <TextBox
                     x:Name="AccentBox"
                     Header="Accent"
