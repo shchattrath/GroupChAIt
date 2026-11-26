@@ -19,6 +19,7 @@ public sealed class ProfilePipeCommandHandler(
   {
     cancellationToken.ThrowIfCancellationRequested();
 
+    // Epoch check: a revoked token or closed connection has no profile and every command is rejected.
     if (connections.GetProfile(connection) is null)
     {
       return Error(
@@ -58,6 +59,7 @@ public sealed class ProfilePipeCommandHandler(
     return result;
   }
 
+  // Single entry for the unified command tool: raw input is parsed by RoomInputParser, then dispatched.
   private async Task<PipeCommandResult> ExecuteUnifiedAsync(
     PipeConnectionInfo connection,
     PipeCommand command,
@@ -660,7 +662,8 @@ public sealed class ProfilePipeCommandHandler(
         target.Profile.Accent));
     }
 
-    // An explicit isBroadcast wins so an unknown @handle does not wake the whole room.
+    // An explicit isBroadcast wins so an unknown @handle does not wake the whole room;
+    // otherwise a message with no resolved targets is a broadcast.
     var broadcastField =
       command.Payload.TryGetProperty("isBroadcast", out var broadcastElement) &&
       broadcastElement.ValueKind is JsonValueKind.True or JsonValueKind.False
@@ -763,6 +766,7 @@ public sealed class ProfilePipeCommandHandler(
         react.Emoji,
         toggle: false,
         cancellationToken);
+      // Pulse for readers/UI only; reactions never ring the agent doorbell.
       notifier.Pulse();
       return Success(
         command,

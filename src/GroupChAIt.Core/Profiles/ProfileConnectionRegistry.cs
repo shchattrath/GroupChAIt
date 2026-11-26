@@ -2,6 +2,10 @@ using GroupChAIt.Core.Transport;
 
 namespace GroupChAIt.Core.Profiles;
 
+/// <summary>
+/// Tracks pipe connections per profile. Invariant: at most one live connection per profile,
+/// enforced under <c>_gate</c>; a second reservation for the same profile is refused.
+/// </summary>
 public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
 {
   private readonly object _gate = new();

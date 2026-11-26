@@ -5,6 +5,7 @@ using GroupChAIt.Core.Protocol;
 
 namespace GroupChAIt.Core.Transport;
 
+/// <summary>Frames are a little-endian int32 length prefix plus a UTF-8 JSON body. Length is validated before allocation, so a peer cannot force oversized buffers.</summary>
 public static class PipeFrameCodec
 {
   private static readonly JsonSerializerOptions JsonOptions = new(

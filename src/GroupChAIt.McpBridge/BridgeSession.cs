@@ -7,6 +7,11 @@ using ModelContextProtocol.Protocol;
 
 namespace GroupChAIt.McpBridge;
 
+/// <summary>
+/// Per-bridge-process pipe session. The token comes only from the environment, never from tool
+/// arguments. The pipe connects lazily; after a reconnect the last join is replayed, and
+/// <c>_operationGate</c> serializes calls so replay and commands never interleave.
+/// </summary>
 public sealed class BridgeSession(
   CliBridgeAdapterRegistry adapterRegistry,
   Func<string, string?> getEnvironmentVariable)

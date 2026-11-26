@@ -6,6 +6,10 @@ using Microsoft.Data.Sqlite;
 
 namespace GroupChAIt.Core.Rooms;
 
+/// <summary>
+/// SQLite-backed room store in WAL mode. Every write runs in an immediate
+/// (<c>deferred: false</c>) transaction so writers take the lock up front and never upgrade mid-transaction.
+/// </summary>
 public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
 {
   private const int SchemaVersion = 3;
@@ -149,6 +153,8 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     return Convert.ToInt64(value, CultureInfo.InvariantCulture);
   }
 
+  // Idempotent per (idempotency scope, clientMessageId): a replay with the same payload
+  // returns the original event; the same id with a different payload throws.
   public async Task<RoomSendResult> SendAsync(
     RoomSendInput input,
     CancellationToken cancellationToken = default)
@@ -267,6 +273,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
 
     await using var connection = await OpenAsync(cancellationToken);
     // Delivery marking writes, so take the write lock up front when it applies.
+    // Only reads that stamp delivered_at need the write lock; anonymous reads stay deferred.
     var marksDelivery = !string.IsNullOrWhiteSpace(profileId);
     await using var transaction =
       connection.BeginTransaction(deferred: !marksDelivery);
@@ -758,6 +765,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
         ("$actorName", actorName),
         ("$emoji", emoji),
         ("$now", now));
+      // An agent reacting to an event it was targeted by counts as delivered and acknowledged.
       if (actorId != "human")
       {
         await ExecuteAsync(
@@ -780,6 +788,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     return new RoomReactResult(eventId, actorId, emoji, added);
   }
 
+  // Reactions and targets are loaded in one batched query per page of events, not per event.
   private static async Task<Dictionary<string, List<RoomReaction>>> ReadReactionsAsync(
     SqliteConnection connection,
     SqliteTransaction? transaction,

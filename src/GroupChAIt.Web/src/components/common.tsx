@@ -142,6 +142,7 @@ export function useAppState(openProfileId: string | null = null) {
         /* treat as legacy refresh */
       }
       if (m.type === "acp" && m.profileId) {
+        // Typed acp events only bump that chat's version; they must not trigger a full /api/state refetch for the open chat.
         const id = m.profileId;
         setAcpVersions((v) => ({ ...v, [id]: (v[id] ?? 0) + 1 }));
         if (id === openId.current || timer !== undefined) return;

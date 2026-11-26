@@ -618,6 +618,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       .FirstOrDefault(profile => profile.Id == id);
   }
 
+  // Returns connection config with secrets redacted; tokens never leave the host through this endpoint.
   private async Task<object> DescribeConfigAsync(string id, CancellationToken ct)
   {
     var connection = _options.ConfigWriter.Describe(id);
@@ -778,6 +779,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     });
   }
 
+  // Typed SSE: change events are coalesced over SseDebounce, and ACP chunks emit
+  // {type:"acp",profileId} so clients can refresh one chat without refetching full state.
   private async Task StreamAsync(HttpListenerResponse response, CancellationToken serverToken)
   {
     response.StatusCode = 200;

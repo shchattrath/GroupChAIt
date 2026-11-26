@@ -1,5 +1,9 @@
 namespace GroupChAIt.Core.Rooms;
 
+/// <summary>
+/// In-process room change signal. The monotonic version lets a waiter that read <see cref="Version"/>
+/// before querying detect any pulse that landed between its read and its wait, so none is missed.
+/// </summary>
 public sealed class RoomEventNotifier
 {
   private readonly object _gate = new();

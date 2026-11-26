@@ -218,6 +218,7 @@ public sealed class AcpClient(TextReader reader, TextWriter writer) : IAsyncDisp
     }
   }
 
+  // Writes are serialized by _writeGate so concurrent callers never interleave NDJSON lines.
   private async Task WriteAsync(JsonNode message, CancellationToken cancellationToken)
   {
     await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -379,6 +380,8 @@ public sealed class AcpClient(TextReader reader, TextWriter writer) : IAsyncDisp
     }
   }
 
+  // Agent-initiated requests (e.g. permission) are answered asynchronously; a permission request
+  // stays pending on a TaskCompletionSource until the UI resolves it or the session is cancelled.
   private async Task HandleRequestAsync(JsonElement id, string method, JsonElement parameters)
   {
     JsonNode? result = null;

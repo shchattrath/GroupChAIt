@@ -5,6 +5,7 @@ using GroupChAIt.Core.Protocol;
 
 namespace GroupChAIt.Core.Transport;
 
+/// <summary>Named-pipe server; each client must pass the handshake before commands are dispatched. Concurrent connections are capped by <c>_connectionSlots</c>.</summary>
 public sealed class GroupChAItPipeHost(
   string pipeName,
   IBridgeHandshakeValidator handshakeValidator,

@@ -7,6 +7,10 @@ using GroupChAIt.Core.Web;
 
 namespace GroupChAIt.App;
 
+/// <summary>
+/// Composition root for the desktop app: owns store, pipe host, ACP and web server lifetimes.
+/// A <c>host.lock</c> file held open enforces a single host instance per data directory.
+/// </summary>
 internal sealed class LocalAppHost : IAsyncDisposable
 {
   private readonly SqliteProfileRepository _profiles =

@@ -83,6 +83,8 @@ public sealed class RoomWakeCoordinator : IDisposable
     }
   }
 
+  // Rules: paused rooms/profiles and a profile's own messages never wake it. Direct targets wake
+  // immediately; broadcasts wake only non-busy agents, after a jittered delay to avoid a thundering herd.
   private void Evaluate(string profileId, RoomSignal signal, bool allowDelay)
   {
     if (_signals.IsRoomPaused ||

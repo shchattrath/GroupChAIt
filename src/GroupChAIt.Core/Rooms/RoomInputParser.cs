@@ -52,6 +52,10 @@ public sealed record ParsedInvalidCommand(
   string CommandName,
   string Reason) : ParsedRoomInput;
 
+/// <summary>
+/// Pure, stateless parser for raw room input (Layer 1): classifies text as a message or
+/// slash command with no I/O or profile lookups; handle resolution happens elsewhere.
+/// </summary>
 public static partial class RoomInputParser
 {
   public static ParsedRoomInput Parse(string rawInput)
@@ -310,6 +314,7 @@ public static partial class RoomInputParser
   [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
   private static partial Regex NoteKeyPattern();
 
+  // The (?<!\w) lookbehind skips emails such as a@b.com; only standalone @handle tokens match.
   [GeneratedRegex(@"(?<!\w)@([A-Za-z0-9_-]+)\b", RegexOptions.CultureInvariant)]
   private static partial Regex MentionPattern();
 }

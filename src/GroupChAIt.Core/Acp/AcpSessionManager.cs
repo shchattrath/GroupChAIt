@@ -18,7 +18,8 @@ public sealed class AcpSessionException(string message, AcpErrorKind kind = AcpE
   public AcpErrorKind Kind { get; } = kind;
 }
 
-// Owns at most one `copilot --acp --stdio` child process per profile.
+// Owns at most one `copilot --acp --stdio` child process per profile; children are bound to a
+// Job Object so teardown kills the whole process tree. Wake prompts are coalesced to one queued per session.
 public sealed class AcpSessionManager(
   IProfileRepository profiles,
   CopilotConnectionConfigWriter configWriter,
@@ -463,6 +464,7 @@ public sealed class AcpSessionManager(
     }
   }
 
+  // Chunks append to a StringBuilder under the session lock; the string is built only when a snapshot is taken.
   private void OnChunk(AcpSession session, string text)
   {
     lock (session)
