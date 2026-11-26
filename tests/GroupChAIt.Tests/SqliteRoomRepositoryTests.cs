@@ -29,6 +29,55 @@ public sealed class SqliteRoomRepositoryTests
   }
 
   [Fact]
+  public async Task React_adds_toggles_and_batch_loads_reactions()
+  {
+    await using var scope = await RoomTestScope.CreateAsync();
+    var first = await scope.Repository.SendAsync(
+      Message("message-1", [Target("profile-a")]));
+    var second = await scope.Repository.SendAsync(
+      Message("message-2", [Target("profile-a")]));
+
+    Assert.True((await scope.Repository.ReactAsync(
+      first.EventId, "human", "You", "👍", toggle: true)).Added);
+    await scope.Repository.ReactAsync(
+      first.EventId, "profile-a", "A", "🎉", toggle: false);
+    var again = await scope.Repository.ReactAsync(
+      first.EventId, "profile-a", "A", "🎉", toggle: false);
+    Assert.True(again.Added);
+
+    var read = await scope.Repository.ReadAsync(null, 0, 50);
+    Assert.Equal(["👍", "🎉"], read.Events[0].Reactions!.Select(r => r.Emoji));
+    Assert.Empty(read.Events[1].Reactions!);
+
+    var removed = await scope.Repository.ReactAsync(
+      first.EventId, "human", "You", "👍", toggle: true);
+    Assert.False(removed.Added);
+    Assert.Single((await scope.Repository.ReadAsync(null, 0, 50)).Events[0].Reactions!);
+
+    await Assert.ThrowsAsync<RoomUnknownEventException>(() =>
+      scope.Repository.ReactAsync("nope", "human", "You", "👍", toggle: true));
+    await Assert.ThrowsAsync<ArgumentException>(() =>
+      scope.Repository.ReactAsync(second.EventId, "human", "You", "a b", toggle: true));
+  }
+
+  [Fact]
+  public async Task Agent_reaction_acknowledges_its_pending_target()
+  {
+    await using var scope = await RoomTestScope.CreateAsync();
+    var sent = await scope.Repository.SendAsync(
+      Message("message-1", [Target("profile-a"), Target("profile-b")]));
+
+    await scope.Repository.ReactAsync(
+      sent.EventId, "profile-a", "A", "👍", toggle: false);
+
+    var targets = (await scope.Repository.ReadAsync(null, 0, 50)).Events[0].Targets;
+    var a = targets.Single(t => t.ProfileId == "profile-a");
+    Assert.NotNull(a.AcknowledgedAt);
+    Assert.NotNull(a.DeliveredAt);
+    Assert.Null(targets.Single(t => t.ProfileId == "profile-b").AcknowledgedAt);
+  }
+
+  [Fact]
   public async Task Retrying_same_send_returns_original_event()
   {
     await using var scope = await RoomTestScope.CreateAsync();

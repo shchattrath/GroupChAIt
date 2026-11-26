@@ -477,6 +477,40 @@ public sealed class ProfilePipeHostTests
   }
 
   [Fact]
+  public async Task React_command_records_reaction_acks_target_and_emits_no_signal()
+  {
+    var scope = await ProfileScope.CreateAsync(withSignals: true);
+    try
+    {
+      var sender = await ConnectAsync(scope, "Architect");
+      var target = await ConnectAsync(scope, "Reviewer");
+      var sent = await scope.Handler.HandleAsync(
+        sender.Connection,
+        Command(RoomToolNames.Command, new { input = "@Reviewer look" }),
+        CancellationToken.None);
+      var eventId = sent.Payload!.Value.GetProperty("eventId").GetString()!;
+      var signalBefore = File.ReadAllText(scope.SignalPath);
+
+      var react = await scope.Handler.HandleAsync(
+        target.Connection,
+        Command(RoomToolNames.Command, new { input = $"/react {eventId} 👍" }),
+        CancellationToken.None);
+
+      Assert.True(react.Succeeded);
+      Assert.Equal("react", react.Payload!.Value.GetProperty("action").GetString());
+      Assert.True(react.Payload!.Value.GetProperty("added").GetBoolean());
+      Assert.Equal(signalBefore, File.ReadAllText(scope.SignalPath));
+      var events = (await scope.Rooms.ReadAsync(null, 0, 50)).Events;
+      Assert.NotNull(events[0].Targets.Single().AcknowledgedAt);
+      Assert.Single(events[0].Reactions!);
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
+  [Fact]
   public async Task Note_commands_require_join_and_notes_appear_on_join()
   {
     var scope = await ProfileScope.CreateAsync();

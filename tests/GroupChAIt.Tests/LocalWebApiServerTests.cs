@@ -209,6 +209,33 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   }
 
   [Fact]
+  public async Task ReactTogglesHumanReactionWithoutWakingAgents()
+  {
+    await JoinAsync("Ada");
+    var sent = await PostJsonAsync("/api/room/send", new { body = "hi @ada" });
+    var eventId = sent.GetProperty("eventId").GetString();
+    var signalBefore = File.ReadAllText(_signals.SignalPath);
+
+    var added = await PostJsonAsync("/api/room/react", new { eventId, emoji = "👍" });
+    Assert.True(added.GetProperty("added").GetBoolean());
+    var state = await GetJsonAsync("/api/state");
+    Assert.Equal(
+      "👍",
+      state.GetProperty("events")[0].GetProperty("reactions")[0].GetProperty("emoji").GetString());
+
+    var removed = await PostJsonAsync("/api/room/react", new { eventId, emoji = "👍" });
+    Assert.False(removed.GetProperty("added").GetBoolean());
+    Assert.Equal(signalBefore, File.ReadAllText(_signals.SignalPath));
+
+    Assert.Equal(
+      HttpStatusCode.NotFound,
+      (await _http.PostAsJsonAsync("/api/room/react", new { eventId = "nope", emoji = "👍" })).StatusCode);
+    Assert.Equal(
+      HttpStatusCode.BadRequest,
+      (await _http.PostAsJsonAsync("/api/room/react", new { eventId, emoji = "a b" })).StatusCode);
+  }
+
+  [Fact]
   public async Task NotesCanBeSetAndDeleted()
   {
     await PostJsonAsync("/api/room/notes", new { key = "plan", content = "ship it" });

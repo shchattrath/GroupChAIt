@@ -16,6 +16,19 @@ public sealed class RoomInputParserTests
   }
 
   [Fact]
+  public void React_command_parses_event_and_emoji_and_rejects_bad_input()
+  {
+    var parsed = Assert.IsType<ParsedReactCommand>(
+      RoomInputParser.Parse("/react evt_1 👍"));
+    Assert.Equal("evt_1", parsed.EventId);
+    Assert.Equal("👍", parsed.Emoji);
+
+    Assert.IsType<ParsedInvalidCommand>(RoomInputParser.Parse("/react"));
+    Assert.IsType<ParsedInvalidCommand>(RoomInputParser.Parse("/react evt_1"));
+    Assert.IsType<ParsedInvalidCommand>(RoomInputParser.Parse("/react evt_1 👍 nice"));
+  }
+
+  [Fact]
   public void Everyone_mention_is_tracked_separately_from_handles()
   {
     var parsed = Assert.IsType<ParsedMessage>(

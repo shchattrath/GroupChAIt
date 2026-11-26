@@ -23,6 +23,14 @@ public interface IRoomRepository
     string? note,
     CancellationToken cancellationToken = default);
 
+  Task<RoomReactResult> ReactAsync(
+    string eventId,
+    string actorId,
+    string actorName,
+    string emoji,
+    bool toggle,
+    CancellationToken cancellationToken = default);
+
   Task<IReadOnlyList<RoomEvent>> ListRecentAsync(
     int limit,
     CancellationToken cancellationToken = default);

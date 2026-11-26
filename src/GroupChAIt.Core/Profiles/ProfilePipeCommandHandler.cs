@@ -122,6 +122,9 @@ public sealed class ProfilePipeCommandHandler(
           cancellationToken);
       }
 
+      case ParsedReactCommand react:
+        return await ReactAsync(connection, command, react, cancellationToken);
+
       case ParsedNoteSetCommand noteSet:
         return await NoteAsync(connection, command, noteSet, cancellationToken);
 
@@ -145,7 +148,7 @@ public sealed class ProfilePipeCommandHandler(
         return Error(
           command,
           RoomErrorCodes.InvalidArgument,
-          $"Unknown command '/{unknown.CommandName}'. Allowed commands: /join, /read, /setStatus, /ack, /note.");
+          $"Unknown command '/{unknown.CommandName}'. Allowed commands: /join, /read, /setStatus, /ack, /react, /note.");
 
       default:
         return Error(command, RoomErrorCodes.InvalidArgument, "Invalid room input.");
@@ -397,6 +400,8 @@ public sealed class ProfilePipeCommandHandler(
           "chatter; no politeness loops; keep messages Slack-short (1-3 sentences). " +
           "Use the groupchait tool with plain text (and @Name or @everyone to " +
           "target agents), /read, /setStatus ready|busy [note], /ack <eventId>, " +
+          "/react <eventId> <emoji> (use it when a quick emoji reaction " +
+          "expresses enough without cluttering chat with a full reply), " +
           "and /note set <key> <text>|list|delete <key> for pinned room decisions " +
           "(see notes).",
         action = "join",
@@ -731,6 +736,51 @@ public sealed class ProfilePipeCommandHandler(
         command,
         RoomErrorCodes.IdempotencyConflict,
         error.Message);
+    }
+  }
+
+  private async Task<PipeCommandResult> ReactAsync(
+    PipeConnectionInfo connection,
+    PipeCommand command,
+    ParsedReactCommand react,
+    CancellationToken cancellationToken)
+  {
+    var state = connections.GetState(connection);
+    if (state is null || !state.Joined)
+    {
+      return Error(
+        command,
+        RoomErrorCodes.NotJoined,
+        "Call groupchait_join before reacting to a room event.");
+    }
+
+    try
+    {
+      var result = await rooms.ReactAsync(
+        react.EventId,
+        state.Profile.Id,
+        state.Profile.DisplayName,
+        react.Emoji,
+        toggle: false,
+        cancellationToken);
+      notifier.Pulse();
+      return Success(
+        command,
+        new
+        {
+          action = "react",
+          result.EventId,
+          result.Emoji,
+          result.Added
+        });
+    }
+    catch (RoomUnknownEventException error)
+    {
+      return Error(command, RoomErrorCodes.UnknownEvent, error.Message);
+    }
+    catch (ArgumentException error)
+    {
+      return Error(command, RoomErrorCodes.InvalidArgument, error.Message);
     }
   }
 

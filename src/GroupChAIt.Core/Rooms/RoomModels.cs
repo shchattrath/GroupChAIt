@@ -26,7 +26,21 @@ public sealed record RoomEvent(
   string Body,
   string? ReplyToEventId,
   DateTimeOffset CreatedAt,
-  IReadOnlyList<RoomTarget> Targets);
+  IReadOnlyList<RoomTarget> Targets,
+  IReadOnlyList<RoomReaction>? Reactions = null);
+
+public sealed record RoomReaction(
+  string EventId,
+  string ActorId,
+  string ActorName,
+  string Emoji,
+  DateTimeOffset CreatedAt);
+
+public sealed record RoomReactResult(
+  string EventId,
+  string ActorId,
+  string Emoji,
+  bool Added);
 
 public sealed record RoomReadResult(
   IReadOnlyList<RoomEvent> Events,

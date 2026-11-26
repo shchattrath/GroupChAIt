@@ -32,6 +32,10 @@ public sealed record ParsedAckCommand(
   string EventId,
   string? Note) : ParsedRoomInput;
 
+public sealed record ParsedReactCommand(
+  string EventId,
+  string Emoji) : ParsedRoomInput;
+
 public sealed record ParsedNoteSetCommand(
   string Key,
   string Content) : ParsedRoomInput;
@@ -76,6 +80,7 @@ public static partial class RoomInputParser
       "setstatus" => ParseSetStatus(rest),
       "ack" => ParseAck(rest),
       "note" => ParseNote(rest),
+      "react" => ParseReact(rest),
       _ => new ParsedUnknownCommand(commandName)
     };
   }
@@ -225,6 +230,20 @@ public static partial class RoomInputParser
 
     var (eventId, note) = SplitFirstToken(rest);
     return new ParsedAckCommand(eventId, EmptyToNull(note));
+  }
+
+  private static ParsedRoomInput ParseReact(string rest)
+  {
+    const string usage = "Usage: /react <eventId> <emoji>";
+    var (eventId, emoji) = SplitFirstToken(rest);
+    if (eventId.Length == 0 ||
+        emoji.Length == 0 ||
+        emoji.Any(char.IsWhiteSpace))
+    {
+      return new ParsedInvalidCommand("react", usage);
+    }
+
+    return new ParsedReactCommand(eventId, emoji);
   }
 
   private static ParsedRoomInput ParseNote(string rest)

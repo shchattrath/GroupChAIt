@@ -347,6 +347,35 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         return;
       }
 
+      case ["room", "react"] when method == "POST":
+      {
+        var body = await ReadBodyAsync<ReactBody>(request, ct);
+        if (string.IsNullOrWhiteSpace(body.EventId))
+        {
+          await WriteJsonAsync(response, 400, new { error = "eventId is required." });
+          return;
+        }
+
+        try
+        {
+          var reaction = await _options.Rooms.ReactAsync(
+            body.EventId,
+            "human",
+            "You",
+            body.Emoji ?? "",
+            toggle: true,
+            ct);
+          _options.RoomChanged.Pulse();
+          await WriteJsonAsync(response, 200, reaction);
+        }
+        catch (RoomUnknownEventException)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Event not found." });
+        }
+
+        return;
+      }
+
       case ["room", "notes", var key] when method == "DELETE":
       {
         if (!RoomInputParser.IsValidNoteKey(key))
@@ -1108,6 +1137,12 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     public string? Body { get; set; }
     public List<string>? TargetProfileIds { get; set; }
     public string? ReplyToEventId { get; set; }
+  }
+
+  private sealed class ReactBody
+  {
+    public string? EventId { get; set; }
+    public string? Emoji { get; set; }
   }
 
   private sealed class NoteBody

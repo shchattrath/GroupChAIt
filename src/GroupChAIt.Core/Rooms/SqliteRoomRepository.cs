@@ -92,6 +92,28 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       connection,
       transaction,
       """
+      CREATE TABLE IF NOT EXISTS room_event_reactions (
+        event_id TEXT NOT NULL REFERENCES room_events(event_id),
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(event_id, actor_id, emoji)
+      );
+      """,
+      cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      CREATE INDEX IF NOT EXISTS ix_room_reactions_event
+      ON room_event_reactions(event_id);
+      """,
+      cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
       CREATE TABLE IF NOT EXISTS room_notes (
         key TEXT PRIMARY KEY COLLATE NOCASE,
         content TEXT NOT NULL,
@@ -622,15 +644,179 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       transaction,
       events,
       cancellationToken);
+    var reactionsByEvent = await ReadReactionsAsync(
+      connection,
+      transaction,
+      events,
+      cancellationToken);
     for (var index = 0; index < events.Count; index++)
     {
-      if (targetsByEvent.TryGetValue(events[index].EventId, out var targets))
+      var id = events[index].EventId;
+      events[index] = events[index] with
       {
-        events[index] = events[index] with { Targets = targets };
-      }
+        Targets = targetsByEvent.TryGetValue(id, out var targets)
+          ? targets
+          : events[index].Targets,
+        Reactions = reactionsByEvent.TryGetValue(id, out var reactions)
+          ? reactions
+          : []
+      };
     }
 
     return events;
+  }
+
+  public async Task<RoomReactResult> ReactAsync(
+    string eventId,
+    string actorId,
+    string actorName,
+    string emoji,
+    bool toggle,
+    CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+    ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
+    ArgumentException.ThrowIfNullOrWhiteSpace(actorName);
+    emoji = emoji?.Trim() ?? string.Empty;
+    if (emoji.Length is < 1 or > 16 ||
+        emoji.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+    {
+      throw new ArgumentException(
+        "Emoji must be 1-16 characters with no whitespace or control characters.",
+        nameof(emoji));
+    }
+
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var transaction = connection.BeginTransaction(deferred: false);
+
+    await using (var eventCommand = connection.CreateCommand())
+    {
+      eventCommand.Transaction = transaction;
+      eventCommand.CommandText =
+        "SELECT EXISTS(SELECT 1 FROM room_events WHERE event_id = $eventId);";
+      Add(eventCommand, "$eventId", eventId);
+      var exists = Convert.ToInt64(
+        await eventCommand.ExecuteScalarAsync(cancellationToken),
+        CultureInfo.InvariantCulture) == 1;
+      if (!exists)
+      {
+        throw new RoomUnknownEventException(eventId);
+      }
+    }
+
+    bool existing;
+    await using (var findCommand = connection.CreateCommand())
+    {
+      findCommand.Transaction = transaction;
+      findCommand.CommandText =
+        """
+        SELECT EXISTS(
+          SELECT 1 FROM room_event_reactions
+          WHERE event_id = $eventId AND actor_id = $actorId AND emoji = $emoji);
+        """;
+      Add(findCommand, "$eventId", eventId);
+      Add(findCommand, "$actorId", actorId);
+      Add(findCommand, "$emoji", emoji);
+      existing = Convert.ToInt64(
+        await findCommand.ExecuteScalarAsync(cancellationToken),
+        CultureInfo.InvariantCulture) == 1;
+    }
+
+    var added = true;
+    if (existing)
+    {
+      if (toggle)
+      {
+        await ExecuteAsync(
+          connection,
+          transaction,
+          """
+          DELETE FROM room_event_reactions
+          WHERE event_id = $eventId AND actor_id = $actorId AND emoji = $emoji;
+          """,
+          cancellationToken,
+          ("$eventId", eventId),
+          ("$actorId", actorId),
+          ("$emoji", emoji));
+        added = false;
+      }
+    }
+    else
+    {
+      var now = Format(DateTimeOffset.UtcNow);
+      await ExecuteAsync(
+        connection,
+        transaction,
+        """
+        INSERT INTO room_event_reactions(
+          event_id, actor_id, actor_name, emoji, created_at)
+        VALUES ($eventId, $actorId, $actorName, $emoji, $now);
+        """,
+        cancellationToken,
+        ("$eventId", eventId),
+        ("$actorId", actorId),
+        ("$actorName", actorName),
+        ("$emoji", emoji),
+        ("$now", now));
+      if (actorId != "human")
+      {
+        await ExecuteAsync(
+          connection,
+          transaction,
+          """
+          UPDATE room_event_targets
+          SET acknowledged_at = COALESCE(acknowledged_at, $now),
+              delivered_at = COALESCE(delivered_at, $now)
+          WHERE event_id = $eventId AND profile_id = $actorId;
+          """,
+          cancellationToken,
+          ("$eventId", eventId),
+          ("$actorId", actorId),
+          ("$now", now));
+      }
+    }
+
+    await transaction.CommitAsync(cancellationToken);
+    return new RoomReactResult(eventId, actorId, emoji, added);
+  }
+
+  private static async Task<Dictionary<string, List<RoomReaction>>> ReadReactionsAsync(
+    SqliteConnection connection,
+    SqliteTransaction? transaction,
+    IReadOnlyList<RoomEvent> events,
+    CancellationToken cancellationToken)
+  {
+    await using var command = connection.CreateCommand();
+    command.Transaction = transaction;
+    command.CommandText =
+      $"""
+      SELECT event_id, actor_id, actor_name, emoji, created_at
+      FROM room_event_reactions
+      WHERE event_id IN ({AddEventIds(command, events.Select(e => e.EventId))})
+      ORDER BY created_at;
+      """;
+
+    var byEvent = new Dictionary<string, List<RoomReaction>>(
+      StringComparer.Ordinal);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken))
+    {
+      var eventId = reader.GetString(0);
+      if (!byEvent.TryGetValue(eventId, out var list))
+      {
+        list = [];
+        byEvent[eventId] = list;
+      }
+
+      list.Add(new RoomReaction(
+        eventId,
+        reader.GetString(1),
+        reader.GetString(2),
+        reader.GetString(3),
+        Parse(reader.GetString(4))));
+    }
+
+    return byEvent;
   }
 
   private static async Task<Dictionary<string, List<RoomTarget>>> ReadTargetsAsync(
