@@ -91,12 +91,12 @@ until its native config and commands are verified in an integration spike.
 
 ## Repository layout
 
-- `src/GroupChAIt.App` - WinUI 3 desktop shell.
-- `src/GroupChAIt.Web` - React + TypeScript UI served into WebView2.
-- `src/GroupChAIt.Bench` - headless Pillar 1-5 benchmark CLI.
-- `src/GroupChAIt.Core` - testable room, protocol, persistence, and pipe code.
-- `src/GroupChAIt.McpBridge` - stdio MCP process started by Copilot CLI.
-- `tests/GroupChAIt.Tests` - unit and integration tests.
+- [`src/GroupChAIt.App`](src/GroupChAIt.App/README.md) - WinUI 3 desktop shell.
+- [`src/GroupChAIt.Web`](src/GroupChAIt.Web/README.md) - React + TypeScript UI served into WebView2.
+- [`src/GroupChAIt.Bench`](src/GroupChAIt.Bench/README.md) - headless Pillar 1-5 benchmark CLI.
+- [`src/GroupChAIt.Core`](src/GroupChAIt.Core/README.md) - testable room, protocol, persistence, and pipe code.
+- [`src/GroupChAIt.McpBridge`](src/GroupChAIt.McpBridge/README.md) - stdio MCP process started by Copilot CLI.
+- [`tests/GroupChAIt.Tests`](tests/GroupChAIt.Tests/README.md) - unit and integration tests.
 
 Generated MCP configs, local SQLite databases, transcripts, and tokens must remain
 outside the repository.
