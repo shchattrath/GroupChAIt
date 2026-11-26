@@ -16,4 +16,6 @@ public static class RoomErrorCodes
   public const string StoreFailed = "STORE_FAILED";
   public const string UnsupportedClient = "UNSUPPORTED_CLIENT";
   public const string RoomNotReady = "ROOM_NOT_READY";
+  public const string MediaNotConfigured = "MEDIA_NOT_CONFIGURED";
+  public const string MediaSearchFailed = "MEDIA_SEARCH_FAILED";
 }

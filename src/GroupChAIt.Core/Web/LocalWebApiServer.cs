@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using GroupChAIt.Core.Acp;
 using GroupChAIt.Core.Connections;
+using GroupChAIt.Core.Media;
 using GroupChAIt.Core.Profiles;
 using GroupChAIt.Core.Rooms;
 
@@ -27,7 +28,8 @@ public sealed record LocalWebApiOptions(
   bool HostReady = true,
   string? HostError = null,
   Func<string, Task>? OpenFolder = null,
-  AcpSessionManager? Acp = null);
+  AcpSessionManager? Acp = null,
+  MediaSearchRegistry? MediaSearch = null);
 
 // Loopback-only HTTP + SSE API and static file host for the WebView2 UI.
 public sealed class LocalWebApiServer : IAsyncDisposable
@@ -345,6 +347,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         await SendAsync(response, await ReadBodyAsync<SendBody>(request, ct), ct);
         return;
 
+      case ["media", "search"] when method == "GET":
+        await SearchMediaAsync(request, response, ct);
+        return;
+
       case ["room", "notes"] when method == "POST":
       {
         var body = await ReadBodyAsync<NoteBody>(request, ct);
@@ -574,11 +580,13 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         accent = item.Profile.Accent,
         cwd = item.Cwd,
         status = item.Status,
+        responding = _options.Connections.IsResponding(item.Profile.Id),
         clientKind = item.Connection.ClientKind,
         joinedAt = item.JoinedAt
       }).ToArray(),
       events,
       notes,
+      mediaProviders = _options.MediaSearch?.GetStatuses() ?? [],
       acpSessions = _options.Acp?.ListSummaries() ?? []
     };
   }
@@ -691,16 +699,64 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     }
   }
 
+  private async Task SearchMediaAsync(
+    HttpListenerRequest request,
+    HttpListenerResponse response,
+    CancellationToken ct)
+  {
+    var type = request.QueryString["type"] ?? RoomAttachmentTypes.Gif;
+    var query = request.QueryString["q"] ?? "";
+    var limit = int.TryParse(request.QueryString["limit"], out var parsed) ? parsed : 8;
+    var provider = request.QueryString["provider"];
+
+    if (_options.MediaSearch is null)
+    {
+      await WriteJsonAsync(
+        response,
+        200,
+        new MediaSearchResult(false, null, [], "Media search is not configured on this host."));
+      return;
+    }
+
+    try
+    {
+      var result = await _options.MediaSearch.SearchAsync(type, query, limit, provider, ct);
+      await WriteJsonAsync(response, 200, result);
+    }
+    catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException)
+    {
+      await WriteJsonAsync(response, 502, new { error = $"Media search failed: {error.Message}" });
+    }
+  }
+
   private async Task SendAsync(
     HttpListenerResponse response,
     SendBody body,
     CancellationToken ct)
   {
-    var parsed = RoomInputParser.Parse(body.Body ?? "");
-    if (parsed is not ParsedMessage message)
+    var attachments = body.Attachments;
+    var hasAttachments = attachments is { Count: > 0 };
+    ParsedMessage message;
+    if (string.IsNullOrWhiteSpace(body.Body))
     {
-      await WriteJsonAsync(response, 400, new { error = "Message body is required and cannot be a slash command." });
-      return;
+      if (!hasAttachments)
+      {
+        await WriteJsonAsync(response, 400, new { error = "Message body is required unless attachments are provided." });
+        return;
+      }
+
+      message = new ParsedMessage(string.Empty, [], false);
+    }
+    else
+    {
+      var parsed = RoomInputParser.Parse(body.Body);
+      if (parsed is not ParsedMessage parsedMessage)
+      {
+        await WriteJsonAsync(response, 400, new { error = "Message body is required and cannot be a slash command." });
+        return;
+      }
+
+      message = parsedMessage;
     }
 
     var joined = _options.Connections.GetJoinedConnections();
@@ -766,7 +822,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         RoomEventKinds.Message,
         message.Body,
         body.ReplyToEventId,
-        targets),
+        targets,
+        attachments),
       ct);
     if (!sent.Duplicate)
     {
@@ -1178,6 +1235,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     public string? Body { get; set; }
     public List<string>? TargetProfileIds { get; set; }
     public string? ReplyToEventId { get; set; }
+    public List<RoomAttachmentInput>? Attachments { get; set; }
   }
 
   private sealed class ReactBody

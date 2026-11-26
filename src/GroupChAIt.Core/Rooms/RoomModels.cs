@@ -6,6 +6,35 @@ public static class RoomEventKinds
   public const string Ping = "ping";
 }
 
+public static class RoomAttachmentTypes
+{
+  public const string Gif = "gif";
+}
+
+public sealed record RoomAttachment(
+  string Id,
+  string EventId,
+  string Type,
+  string Url,
+  string? MimeType = null,
+  string? Title = null,
+  string? Provider = null,
+  string? PreviewUrl = null,
+  int? Width = null,
+  int? Height = null,
+  string? MetadataJson = null);
+
+public sealed record RoomAttachmentInput(
+  string Type,
+  string Url,
+  string? MimeType = null,
+  string? Title = null,
+  string? Provider = null,
+  string? PreviewUrl = null,
+  int? Width = null,
+  int? Height = null,
+  string? MetadataJson = null);
+
 public sealed record RoomTarget(
   string ProfileId,
   string Name,
@@ -27,7 +56,8 @@ public sealed record RoomEvent(
   string? ReplyToEventId,
   DateTimeOffset CreatedAt,
   IReadOnlyList<RoomTarget> Targets,
-  IReadOnlyList<RoomReaction>? Reactions = null);
+  IReadOnlyList<RoomReaction>? Reactions = null,
+  IReadOnlyList<RoomAttachment>? Attachments = null);
 
 public sealed record RoomReaction(
   string EventId,
@@ -79,4 +109,5 @@ public sealed record RoomSendInput(
   string Kind,
   string Body,
   string? ReplyToEventId,
-  IReadOnlyList<RoomTargetInput> Targets);
+  IReadOnlyList<RoomTargetInput> Targets,
+  IReadOnlyList<RoomAttachmentInput>? Attachments = null);

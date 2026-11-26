@@ -77,6 +77,7 @@ public sealed class RoomWakeCoordinator : IDisposable
 
   private void OnIdle(string profileId)
   {
+    _connections.ClearResponding(profileId);
     if (_signals.Current is { } signal)
     {
       Evaluate(profileId, signal, allowDelay: true);
@@ -196,10 +197,17 @@ public sealed class RoomWakeCoordinator : IDisposable
 
   private void Wake(string profileId, long seq)
   {
-    if (!_acp.TryEnqueueWake(profileId, WakePrompt))
+    var prepping = _connections.GetRespondingNames(excludeProfileId: profileId);
+    var prompt = prepping.Count > 0
+      ? $"{WakePrompt} Currently preparing a response: {string.Join(", ", prepping)}."
+      : WakePrompt;
+
+    if (!_acp.TryEnqueueWake(profileId, prompt))
     {
       return;
     }
+
+    _connections.MarkResponding(profileId);
 
     lock (_gate)
     {

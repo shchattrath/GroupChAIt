@@ -45,6 +45,13 @@ public sealed record ParsedNoteListCommand : ParsedRoomInput;
 public sealed record ParsedNoteDeleteCommand(
   string Key) : ParsedRoomInput;
 
+public sealed record ParsedGifCommand(
+  string Query,
+  string? Caption,
+  bool SearchOnly,
+  IReadOnlyList<string> MentionedHandles,
+  bool MentionsEveryone) : ParsedRoomInput;
+
 public sealed record ParsedUnknownCommand(
   string CommandName) : ParsedRoomInput;
 
@@ -85,6 +92,7 @@ public static partial class RoomInputParser
       "ack" => ParseAck(rest),
       "note" => ParseNote(rest),
       "react" => ParseReact(rest),
+      "gif" => ParseGif(rest),
       _ => new ParsedUnknownCommand(commandName)
     };
   }
@@ -248,6 +256,50 @@ public static partial class RoomInputParser
     }
 
     return new ParsedReactCommand(eventId, emoji);
+  }
+
+  private static ParsedRoomInput ParseGif(string rest)
+  {
+    const string usage = "Usage: /gif <query> [-- <caption>] | /gif search <query>";
+    if (string.IsNullOrWhiteSpace(rest))
+    {
+      return new ParsedInvalidCommand("gif", usage);
+    }
+
+    var (first, afterFirst) = SplitFirstToken(rest);
+    if (string.Equals(first, "search", StringComparison.OrdinalIgnoreCase))
+    {
+      if (string.IsNullOrWhiteSpace(afterFirst) || afterFirst.Length > 120)
+      {
+        return new ParsedInvalidCommand("gif", usage);
+      }
+
+      return new ParsedGifCommand(afterFirst, null, SearchOnly: true, [], false);
+    }
+
+    var query = rest;
+    string? caption = null;
+    var splitIdx = rest.IndexOf(" -- ", StringComparison.Ordinal);
+    if (splitIdx >= 0)
+    {
+      query = rest[..splitIdx].Trim();
+      caption = EmptyToNull(rest[(splitIdx + 4)..]);
+    }
+
+    if (query.Length is < 1 or > 120)
+    {
+      return new ParsedInvalidCommand(
+        "gif",
+        "GIF query must be 1-120 characters. " + usage);
+    }
+
+    var parsedCaption = caption is null ? null : ParseMessage(caption);
+    return new ParsedGifCommand(
+      query,
+      caption,
+      SearchOnly: false,
+      parsedCaption?.MentionedHandles ?? [],
+      parsedCaption?.MentionsEveryone ?? false);
   }
 
   private static ParsedRoomInput ParseNote(string rest)

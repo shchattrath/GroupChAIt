@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "../api";
-import type { AppState, RoomEvent, RoomUi } from "../types";
+import type { AppState, MediaSearchItem, MediaSearchResult, RoomEvent, RoomUi } from "../types";
+import { AttachmentList } from "./attachments/AttachmentList";
 import { Avatar } from "./Avatars";
 import { ConfirmButton, GitDrawer, StatusPill, errText, formatTime, shortPath } from "./common";
 
@@ -44,6 +45,10 @@ export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
   const setNoteText = (v: string) => onUi({ noteText: v });
   const [gitCwd, setGitCwd] = useState<string | null>(null);
   const [openPickerEventId, setOpenPickerEventId] = useState<string | null>(null);
+  const [gifOpen, setGifOpen] = useState(false);
+  const [gifQuery, setGifQuery] = useState("");
+  const [gifLoading, setGifLoading] = useState(false);
+  const [gifResult, setGifResult] = useState<MediaSearchResult | null>(null);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -115,6 +120,50 @@ export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
       setSending(false);
     }
   };
+
+  const searchGifs = async (e: FormEvent) => {
+    e.preventDefault();
+    const q = gifQuery.trim();
+    if (!q || gifLoading) return;
+    setGifLoading(true);
+    try {
+      setGifResult(await api.searchMedia("gif", q, 8));
+    } catch (err) {
+      toast(errText(err), true);
+    } finally {
+      setGifLoading(false);
+    }
+  };
+
+  const sendGif = async (item: MediaSearchItem) => {
+    if (sending) return;
+    const ids = target === "everyone" ? roster.map((r) => r.profileId) : target === "room" ? [] : [target];
+    setSending(true);
+    try {
+      await api.send(draft.trim(), ids, undefined, [
+        {
+          type: item.type,
+          url: item.url,
+          mimeType: item.mimeType,
+          title: item.title,
+          provider: item.provider,
+          previewUrl: item.previewUrl,
+          width: item.width,
+          height: item.height,
+        },
+      ]);
+      setDraft("");
+      setGifOpen(false);
+      stick.current = true;
+      await refresh();
+    } catch (err) {
+      toast(errText(err), true);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const respondingNames = roster.filter((r) => r.responding).map((r) => `@${r.name}`);
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -236,6 +285,55 @@ export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
           ))}
         </div>
 
+        {respondingNames.length > 0 ? (
+          <div className="typing-bar muted small">
+            {respondingNames.join(", ")} {respondingNames.length === 1 ? "is" : "are"} preparing a response…
+          </div>
+        ) : null}
+
+        {gifOpen ? (
+          <section className="gif-popover enter">
+            <form className="gif-search-row" onSubmit={(e) => void searchGifs(e)}>
+              <input
+                className="input grow"
+                placeholder="Search GIFs (e.g. ship it, mind blown)…"
+                maxLength={120}
+                value={gifQuery}
+                onChange={(e) => setGifQuery(e.target.value)}
+                autoFocus
+              />
+              <button className="btn primary" disabled={!gifQuery.trim() || gifLoading}>
+                {gifLoading ? "Searching…" : "Search"}
+              </button>
+              <button type="button" className="icon-btn" aria-label="Close GIF search" onClick={() => setGifOpen(false)}>
+                ✕
+              </button>
+            </form>
+            {gifResult && !gifResult.configured ? (
+              <p className="muted small">{gifResult.setupHint ?? "No GIF provider API key is configured."}</p>
+            ) : null}
+            {gifResult?.configured && gifResult.items.length === 0 ? (
+              <p className="muted small">No GIFs found.</p>
+            ) : null}
+            {gifResult?.configured && gifResult.items.length > 0 ? (
+              <div className="gif-grid">
+                {gifResult.items.map((item, idx) => (
+                  <button
+                    key={`${item.url}-${idx}`}
+                    type="button"
+                    className="gif-tile"
+                    title={item.title ?? "Send GIF"}
+                    disabled={sending}
+                    onClick={() => void sendGif(item)}
+                  >
+                    <img src={item.previewUrl ?? item.url} alt={item.title ?? "GIF"} loading="lazy" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
         <footer className="composer">
           <select className="input target" value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Send to">
             <option value="everyone">Everyone</option>
@@ -254,6 +352,15 @@ export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKey}
           />
+          <button
+            type="button"
+            className={"btn" + (gifOpen ? " primary" : "")}
+            aria-expanded={gifOpen}
+            title="Search and send a GIF"
+            onClick={() => setGifOpen((v) => !v)}
+          >
+            GIF
+          </button>
           <button className="btn primary" disabled={!draft.trim() || sending} onClick={() => void send()}>
             Send
           </button>
@@ -323,9 +430,12 @@ function Message({ ev, accents, reply, fresh, picking, onPicking, onCwd, onReact
             {reply ? <span className="ellipsis"> — {reply.body.slice(0, 80)}</span> : null}
           </div>
         ) : null}
-        <div className="msg-body">
-          <Body text={ev.body} accents={accents} />
-        </div>
+        {ev.body ? (
+          <div className="msg-body">
+            <Body text={ev.body} accents={accents} />
+          </div>
+        ) : null}
+        <AttachmentList attachments={ev.attachments} />
         <Reactions ev={ev} onReact={onReact} />
         {ev.targets.length > 0 ? (
           <div className="targets">

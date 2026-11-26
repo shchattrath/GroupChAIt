@@ -15,6 +15,9 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     new(StringComparer.Ordinal);
   private readonly Dictionary<string, long> _lastReadCursors =
     new(StringComparer.Ordinal);
+  private readonly Dictionary<string, DateTimeOffset> _respondingUntil =
+    new(StringComparer.Ordinal);
+  private static readonly TimeSpan DefaultRespondingTtl = TimeSpan.FromSeconds(20);
 
   public event EventHandler? Changed;
 
@@ -203,6 +206,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     lock (_gate)
     {
       _lastReadCursors.Remove(profileId);
+      _respondingUntil.Remove(profileId);
       if (!_profileConnections.Remove(profileId, out var connectionId))
       {
         return false;
@@ -235,12 +239,96 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
       }
 
       _profileConnections.Remove(state.Profile.Id);
+      _respondingUntil.Remove(state.Profile.Id);
       changed = true;
     }
 
     if (changed)
     {
       Changed?.Invoke(this, EventArgs.Empty);
+    }
+  }
+
+  // Soft state indicating an agent is currently preparing a response; expires automatically.
+  public void MarkResponding(string profileId, TimeSpan? ttl = null)
+  {
+    var now = DateTimeOffset.UtcNow;
+    bool changed;
+    lock (_gate)
+    {
+      var wasActive = _respondingUntil.TryGetValue(profileId, out var existing) && existing > now;
+      _respondingUntil[profileId] = now + (ttl ?? DefaultRespondingTtl);
+      changed = !wasActive;
+    }
+
+    if (changed)
+    {
+      Changed?.Invoke(this, EventArgs.Empty);
+    }
+  }
+
+  public void ClearResponding(string profileId)
+  {
+    bool changed;
+    lock (_gate)
+    {
+      changed = _respondingUntil.Remove(profileId);
+    }
+
+    if (changed)
+    {
+      Changed?.Invoke(this, EventArgs.Empty);
+    }
+  }
+
+  public bool IsResponding(string profileId)
+  {
+    var now = DateTimeOffset.UtcNow;
+    lock (_gate)
+    {
+      if (!_respondingUntil.TryGetValue(profileId, out var until))
+      {
+        return false;
+      }
+
+      if (until <= now)
+      {
+        _respondingUntil.Remove(profileId);
+        return false;
+      }
+
+      return true;
+    }
+  }
+
+  public IReadOnlyList<string> GetRespondingNames(string? excludeProfileId = null)
+  {
+    var now = DateTimeOffset.UtcNow;
+    lock (_gate)
+    {
+      var names = new List<string>();
+      foreach (var (profileId, until) in _respondingUntil.ToArray())
+      {
+        if (until <= now)
+        {
+          _respondingUntil.Remove(profileId);
+          continue;
+        }
+
+        if (profileId == excludeProfileId)
+        {
+          continue;
+        }
+
+        if (_profileConnections.TryGetValue(profileId, out var connId) &&
+            _connections.TryGetValue(connId, out var state))
+        {
+          names.Add(state.Profile.DisplayName);
+        }
+      }
+
+      names.Sort(StringComparer.OrdinalIgnoreCase);
+      return names;
     }
   }
 

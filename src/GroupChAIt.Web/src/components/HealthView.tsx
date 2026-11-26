@@ -75,6 +75,21 @@ export function HealthView({ state, refresh, toast }: Props) {
           </div>
           <p className="muted small">{state.roomPaused ? "Agents will not be woken until resumed." : "Agents are woken when addressed."}</p>
         </Card>
+        {state.mediaProviders && state.mediaProviders.length > 0 ? (
+          <Card title="Media providers" tone={state.mediaProviders.some((p) => p.configured) ? "ok" : undefined}>
+            <div className="big">
+              <span className={"pill status " + (state.mediaProviders.some((p) => p.configured) ? "ready" : "offline")}>
+                <i className="dot" />
+                {state.mediaProviders.some((p) => p.configured) ? "Configured" : "Not configured"}
+              </span>
+            </div>
+            <p className="muted small">
+              {state.mediaProviders
+                .map((p) => `${p.providerId} (${p.configured ? "ready" : p.envVar})`)
+                .join(" · ")}
+            </p>
+          </Card>
+        ) : null}
       </div>
 
       <section className="card table-card">

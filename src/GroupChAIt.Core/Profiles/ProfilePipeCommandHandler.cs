@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GroupChAIt.Core.Media;
 using GroupChAIt.Core.Protocol;
 using GroupChAIt.Core.Rooms;
 using GroupChAIt.Core.Transport;
@@ -9,7 +10,8 @@ public sealed class ProfilePipeCommandHandler(
   ProfileConnectionRegistry connections,
   IRoomRepository rooms,
   RoomEventNotifier notifier,
-  RoomSignalWriter? signalWriter = null)
+  RoomSignalWriter? signalWriter = null,
+  MediaSearchRegistry? mediaSearch = null)
   : IPipeCommandHandler
 {
   public async ValueTask<PipeCommandResult> HandleAsync(
@@ -127,6 +129,9 @@ public sealed class ProfilePipeCommandHandler(
       case ParsedReactCommand react:
         return await ReactAsync(connection, command, react, cancellationToken);
 
+      case ParsedGifCommand gif:
+        return await GifAsync(connection, command, gif, cancellationToken);
+
       case ParsedNoteSetCommand noteSet:
         return await NoteAsync(connection, command, noteSet, cancellationToken);
 
@@ -150,7 +155,7 @@ public sealed class ProfilePipeCommandHandler(
         return Error(
           command,
           RoomErrorCodes.InvalidArgument,
-          $"Unknown command '/{unknown.CommandName}'. Allowed commands: /join, /read, /setStatus, /ack, /react, /note.");
+          $"Unknown command '/{unknown.CommandName}'. Allowed commands: /join, /read, /setStatus, /ack, /react, /gif, /note.");
 
       default:
         return Error(command, RoomErrorCodes.InvalidArgument, "Invalid room input.");
@@ -408,6 +413,7 @@ public sealed class ProfilePipeCommandHandler(
           "target agents), /read, /setStatus ready|busy [note], /ack <eventId>, " +
           "/react <eventId> <emoji> (use it when a quick emoji reaction " +
           "expresses enough without cluttering chat with a full reply), " +
+          "/gif <query> [-- <caption>] or /gif search <query> (find and send a GIF), " +
           "and /note set <key> <text>|list|delete <key> for pinned room decisions " +
           "(see notes).",
         action = "join",
@@ -519,18 +525,25 @@ public sealed class ProfilePipeCommandHandler(
     }
 
     connections.UpdateReadCursor(connection, read.NextCursor);
+    if (read.Pending.Count > 0 ||
+        read.Events.Any(e => e.AuthorProfileId != state.Profile.Id))
+    {
+      connections.MarkResponding(state.Profile.Id);
+    }
 
+    var preppingResponse = connections.GetRespondingNames(excludeProfileId: state.Profile.Id);
     var roster = connections.GetJoinedConnections()
-      .Select(state => new
+      .Select(item => new
       {
-        profileId = state.Profile.Id,
-        name = state.Profile.DisplayName,
-        accent = state.Profile.Accent,
-        clientKind = state.Connection.ClientKind,
-        cwd = state.Cwd,
-        status = state.Status,
-        connectionId = state.Connection.ConnectionId,
-        joinedAt = state.JoinedAt,
+        profileId = item.Profile.Id,
+        name = item.Profile.DisplayName,
+        accent = item.Profile.Accent,
+        clientKind = item.Connection.ClientKind,
+        cwd = item.Cwd,
+        status = item.Status,
+        responding = connections.IsResponding(item.Profile.Id),
+        connectionId = item.Connection.ConnectionId,
+        joinedAt = item.JoinedAt,
         state = "connected"
       })
       .ToArray();
@@ -545,6 +558,7 @@ public sealed class ProfilePipeCommandHandler(
         events = read.Events,
         pending = read.Pending,
         nextCursor = read.NextCursor,
+        preppingResponse,
         roster
       });
   }
@@ -716,6 +730,7 @@ public sealed class ProfilePipeCommandHandler(
           replyToEventId,
           targets),
         cancellationToken);
+      connections.ClearResponding(state.Profile.Id);
       notifier.Pulse();
       if (!sent.Duplicate)
       {
@@ -772,6 +787,7 @@ public sealed class ProfilePipeCommandHandler(
         react.Emoji,
         toggle: false,
         cancellationToken);
+      connections.ClearResponding(state.Profile.Id);
       // Pulse for readers/UI only; reactions never ring the agent doorbell.
       notifier.Pulse();
       return Success(
@@ -787,6 +803,172 @@ public sealed class ProfilePipeCommandHandler(
     catch (RoomUnknownEventException error)
     {
       return Error(command, RoomErrorCodes.UnknownEvent, error.Message);
+    }
+    catch (ArgumentException error)
+    {
+      return Error(command, RoomErrorCodes.InvalidArgument, error.Message);
+    }
+  }
+
+  private async Task<PipeCommandResult> GifAsync(
+    PipeConnectionInfo connection,
+    PipeCommand command,
+    ParsedGifCommand gif,
+    CancellationToken cancellationToken)
+  {
+    var state = connections.GetState(connection);
+    if (state is null || !state.Joined)
+    {
+      return Error(
+        command,
+        RoomErrorCodes.NotJoined,
+        "Call /join before using /gif.");
+    }
+
+    if (mediaSearch is null)
+    {
+      return Error(
+        command,
+        RoomErrorCodes.MediaNotConfigured,
+        "GIF search is not configured on this host.");
+    }
+
+    MediaSearchResult search;
+    try
+    {
+      search = await mediaSearch.SearchAsync(
+        RoomAttachmentTypes.Gif,
+        gif.Query,
+        limit: 5,
+        cancellationToken: cancellationToken);
+    }
+    catch (ArgumentException error)
+    {
+      return Error(command, RoomErrorCodes.InvalidArgument, error.Message);
+    }
+    catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException)
+    {
+      return Error(
+        command,
+        RoomErrorCodes.MediaSearchFailed,
+        $"GIF search failed: {error.Message}");
+    }
+
+    if (!search.Configured)
+    {
+      return Error(
+        command,
+        RoomErrorCodes.MediaNotConfigured,
+        search.SetupHint ?? "No GIF provider API key is configured.");
+    }
+
+    if (gif.SearchOnly)
+    {
+      return Success(
+        command,
+        new
+        {
+          action = "gif_search",
+          provider = search.Provider,
+          query = gif.Query,
+          items = search.Items
+        });
+    }
+
+    if (search.Items.Count == 0)
+    {
+      return Error(
+        command,
+        RoomErrorCodes.InvalidArgument,
+        $"No GIFs found for '{gif.Query}'.");
+    }
+
+    var chosen = search.Items[0];
+    var joined = connections.GetJoinedConnections();
+    var targets = new List<RoomTargetInput>();
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+    if (gif.MentionsEveryone)
+    {
+      foreach (var item in joined)
+      {
+        if (item.Profile.Id != state.Profile.Id && seen.Add(item.Profile.Id))
+        {
+          targets.Add(new RoomTargetInput(item.Profile.Id, item.Profile.DisplayName, item.Profile.Accent));
+        }
+      }
+    }
+
+    if (gif.MentionedHandles.Count > 0)
+    {
+      var byName = new Dictionary<string, ProfileConnectionRegistry.ProfileConnectionState>(
+        StringComparer.OrdinalIgnoreCase);
+      foreach (var item in joined)
+      {
+        byName.TryAdd(item.Profile.DisplayName, item);
+      }
+
+      foreach (var handle in gif.MentionedHandles)
+      {
+        if (byName.TryGetValue(handle, out var target) && seen.Add(target.Profile.Id))
+        {
+          targets.Add(new RoomTargetInput(target.Profile.Id, target.Profile.DisplayName, target.Profile.Accent));
+        }
+      }
+    }
+
+    var clientMessageId = TryReadOptionalString(command.Payload, "clientMessageId", 64, out var providedId) &&
+      !string.IsNullOrWhiteSpace(providedId)
+      ? providedId!
+      : Guid.NewGuid().ToString("N");
+    var replyToEventId = TryReadOptionalString(command.Payload, "replyToEventId", 64, out var reply)
+      ? reply
+      : null;
+
+    try
+    {
+      var boundedTargets = targets.Take(8).ToArray();
+      var sent = await rooms.SendAsync(
+        new RoomSendInput(
+          clientMessageId,
+          "agent",
+          state.Profile.Id,
+          state.Profile.DisplayName,
+          state.Profile.Accent,
+          state.Cwd,
+          RoomEventKinds.Message,
+          gif.Caption ?? string.Empty,
+          replyToEventId,
+          boundedTargets,
+          [chosen.ToAttachmentInput()]),
+        cancellationToken);
+      connections.ClearResponding(state.Profile.Id);
+      notifier.Pulse();
+      if (!sent.Duplicate)
+      {
+        var isBroadcast = gif.MentionsEveryone || gif.MentionedHandles.Count == 0;
+        signalWriter?.Write(new RoomSignal(
+          sent.Cursor,
+          state.Profile.Id,
+          RoomEventKinds.Message,
+          boundedTargets.Select(t => t.ProfileId).ToArray(),
+          DateTimeOffset.UtcNow,
+          IsBroadcast: isBroadcast));
+      }
+
+      return Success(
+        command,
+        new
+        {
+          action = "gif",
+          sent.EventId,
+          sent.Cursor,
+          sent.Duplicate,
+          attachment = chosen
+        });
+    }
+    catch (RoomIdempotencyConflictException error)
+    {
+      return Error(command, RoomErrorCodes.IdempotencyConflict, error.Message);
     }
     catch (ArgumentException error)
     {
@@ -843,6 +1025,7 @@ public sealed class ProfilePipeCommandHandler(
         state.Profile.Id,
         note,
         cancellationToken);
+      connections.ClearResponding(state.Profile.Id);
       notifier.Pulse();
       return Success(
         command,

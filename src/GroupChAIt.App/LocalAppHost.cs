@@ -1,5 +1,6 @@
 using GroupChAIt.Core.Acp;
 using GroupChAIt.Core.Connections;
+using GroupChAIt.Core.Media;
 using GroupChAIt.Core.Profiles;
 using GroupChAIt.Core.Rooms;
 using GroupChAIt.Core.Transport;
@@ -85,11 +86,12 @@ internal sealed class LocalAppHost : IAsyncDisposable
       Console.Error.WriteLine(error);
     }
 
+    var mediaSearch = MediaSearchRegistry.CreateDefault();
     var pipeName = PipeNameProvider.GetCurrentUserName();
     var host = new GroupChAItPipeHost(
       pipeName,
       new ProfileBridgeHandshakeValidator(_profiles, Connections),
-      new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged, _signals),
+      new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged, _signals, mediaSearch),
       error => Console.Error.WriteLine(error),
       Connections);
     _signals.UpdatePauseState(false);
@@ -112,7 +114,8 @@ internal sealed class LocalAppHost : IAsyncDisposable
       pipeName,
       GroupChAItPaths.DatabasePath,
       CopilotDoorbellExtensionInstaller.GetExtensionPath(),
-      Acp: _acp));
+      Acp: _acp,
+      MediaSearch: mediaSearch));
     _webServer.Start();
     WebUiUrl = _webServer.BaseUrl;
     IsReady = true;

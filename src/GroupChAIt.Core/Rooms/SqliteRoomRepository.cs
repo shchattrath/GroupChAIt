@@ -10,10 +10,14 @@ namespace GroupChAIt.Core.Rooms;
 /// SQLite-backed room store in WAL mode. Every write runs in an immediate
 /// (<c>deferred: false</c>) transaction so writers take the lock up front and never upgrade mid-transaction.
 /// </summary>
-public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
+public sealed class SqliteRoomRepository(
+  string databasePath,
+  AttachmentValidatorRegistry? attachmentValidators = null) : IRoomRepository
 {
-  private const int SchemaVersion = 3;
+  private const int SchemaVersion = 4;
   private const int MaxNoteContentLength = 2048;
+  private readonly AttachmentValidatorRegistry _attachmentValidators =
+    attachmentValidators ?? AttachmentValidatorRegistry.Default;
   private readonly string _connectionString =
     new SqliteConnectionStringBuilder
     {
@@ -130,6 +134,34 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       connection,
       transaction,
       """
+      CREATE TABLE IF NOT EXISTS room_event_attachments (
+        id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL REFERENCES room_events(event_id),
+        position INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        url TEXT NOT NULL,
+        mime_type TEXT NULL,
+        title TEXT NULL,
+        provider TEXT NULL,
+        preview_url TEXT NULL,
+        width INTEGER NULL,
+        height INTEGER NULL,
+        metadata_json TEXT NULL
+      );
+      """,
+      cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      CREATE INDEX IF NOT EXISTS ix_room_attachments_event
+      ON room_event_attachments(event_id, position);
+      """,
+      cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
       INSERT INTO schema_version(version, applied_at)
       SELECT $version, $appliedAt
       WHERE NOT EXISTS (
@@ -159,9 +191,10 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     RoomSendInput input,
     CancellationToken cancellationToken = default)
   {
-    Validate(input);
+    var normalizedAttachments = Validate(input);
+    var normalizedBody = input.Body ?? string.Empty;
     var idempotencyScope = input.AuthorProfileId ?? input.AuthorKind;
-    var payloadHash = HashPayload(input);
+    var payloadHash = HashPayload(input, normalizedBody, normalizedAttachments);
     await using var connection = await OpenAsync(cancellationToken);
     await using var transaction = connection.BeginTransaction(deferred: false);
 
@@ -218,7 +251,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       Add(command, "$authorAccent", input.AuthorAccent);
       Add(command, "$authorCwd", input.AuthorCwd);
       Add(command, "$kind", input.Kind);
-      Add(command, "$body", input.Body);
+      Add(command, "$body", normalizedBody);
       Add(command, "$replyToEventId", input.ReplyToEventId);
       Add(command, "$createdAt", Format(createdAt));
       cursor = Convert.ToInt64(
@@ -244,6 +277,37 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       Add(command, "$profileId", target.ProfileId);
       Add(command, "$name", target.Name);
       Add(command, "$accent", target.Accent);
+      await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    for (var position = 0; position < normalizedAttachments.Count; position++)
+    {
+      var attachment = normalizedAttachments[position];
+      await using var command = connection.CreateCommand();
+      command.Transaction = transaction;
+      command.CommandText =
+        """
+        INSERT INTO room_event_attachments (
+          id, event_id, position, type, url, mime_type,
+          title, provider, preview_url, width, height, metadata_json
+        )
+        VALUES (
+          $id, $eventId, $position, $type, $url, $mimeType,
+          $title, $provider, $previewUrl, $width, $height, $metadataJson
+        );
+        """;
+      Add(command, "$id", Guid.NewGuid().ToString("N"));
+      Add(command, "$eventId", eventId);
+      Add(command, "$position", position);
+      Add(command, "$type", attachment.Type);
+      Add(command, "$url", attachment.Url);
+      Add(command, "$mimeType", attachment.MimeType);
+      Add(command, "$title", attachment.Title);
+      Add(command, "$provider", attachment.Provider);
+      Add(command, "$previewUrl", attachment.PreviewUrl);
+      Add(command, "$width", attachment.Width);
+      Add(command, "$height", attachment.Height);
+      Add(command, "$metadataJson", attachment.MetadataJson);
       await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -656,6 +720,11 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       transaction,
       events,
       cancellationToken);
+    var attachmentsByEvent = await ReadAttachmentsAsync(
+      connection,
+      transaction,
+      events,
+      cancellationToken);
     for (var index = 0; index < events.Count; index++)
     {
       var id = events[index].EventId;
@@ -666,6 +735,9 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
           : events[index].Targets,
         Reactions = reactionsByEvent.TryGetValue(id, out var reactions)
           ? reactions
+          : [],
+        Attachments = attachmentsByEvent.TryGetValue(id, out var attachments)
+          ? attachments
           : []
       };
     }
@@ -870,6 +942,52 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
     return targetsByEvent;
   }
 
+  private static async Task<Dictionary<string, List<RoomAttachment>>> ReadAttachmentsAsync(
+    SqliteConnection connection,
+    SqliteTransaction? transaction,
+    IReadOnlyList<RoomEvent> events,
+    CancellationToken cancellationToken)
+  {
+    await using var command = connection.CreateCommand();
+    command.Transaction = transaction;
+    command.CommandText =
+      $"""
+      SELECT id, event_id, type, url, mime_type, title,
+             provider, preview_url, width, height, metadata_json
+      FROM room_event_attachments
+      WHERE event_id IN ({AddEventIds(command, events.Select(e => e.EventId))})
+      ORDER BY position;
+      """;
+
+    var byEvent = new Dictionary<string, List<RoomAttachment>>(
+      StringComparer.Ordinal);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken))
+    {
+      var eventId = reader.GetString(1);
+      if (!byEvent.TryGetValue(eventId, out var list))
+      {
+        list = [];
+        byEvent[eventId] = list;
+      }
+
+      list.Add(new RoomAttachment(
+        reader.GetString(0),
+        eventId,
+        reader.GetString(2),
+        reader.GetString(3),
+        reader.IsDBNull(4) ? null : reader.GetString(4),
+        reader.IsDBNull(5) ? null : reader.GetString(5),
+        reader.IsDBNull(6) ? null : reader.GetString(6),
+        reader.IsDBNull(7) ? null : reader.GetString(7),
+        reader.IsDBNull(8) ? null : reader.GetInt32(8),
+        reader.IsDBNull(9) ? null : reader.GetInt32(9),
+        reader.IsDBNull(10) ? null : reader.GetString(10)));
+    }
+
+    return byEvent;
+  }
+
   // Adds one parameter per id and returns the "$e0, $e1, ..." placeholder list.
   private static string AddEventIds(
     SqliteCommand command,
@@ -956,14 +1074,22 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       : null;
   }
 
-  private static void Validate(RoomSendInput input)
+  private IReadOnlyList<RoomAttachmentInput> Validate(RoomSendInput input)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(input.ClientMessageId);
     ArgumentException.ThrowIfNullOrWhiteSpace(input.AuthorKind);
     ArgumentException.ThrowIfNullOrWhiteSpace(input.AuthorName);
     ArgumentException.ThrowIfNullOrWhiteSpace(input.AuthorAccent);
     ArgumentException.ThrowIfNullOrWhiteSpace(input.Kind);
-    ArgumentException.ThrowIfNullOrWhiteSpace(input.Body);
+
+    var attachments = _attachmentValidators.ValidateAll(input.Attachments);
+    if (string.IsNullOrWhiteSpace(input.Body) &&
+        !(input.Kind == RoomEventKinds.Message && attachments.Count > 0))
+    {
+      throw new ArgumentException(
+        "Room message body cannot be empty unless attachments are provided.",
+        nameof(input));
+    }
 
     if (input.ClientMessageId.Length > 64)
     {
@@ -979,7 +1105,7 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
         nameof(input));
     }
 
-    if (input.Body.Length > 4 * 1024)
+    if (input.Body?.Length > 4 * 1024)
     {
       throw new ArgumentException(
         "Room message cannot exceed 4096 characters.",
@@ -1001,19 +1127,38 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
         "Ping events require at least one target.",
         nameof(input));
     }
+
+    return attachments;
   }
 
-  private static string HashPayload(RoomSendInput input)
+  private static string HashPayload(
+    RoomSendInput input,
+    string normalizedBody,
+    IReadOnlyList<RoomAttachmentInput> attachments)
   {
     var bytes = JsonSerializer.SerializeToUtf8Bytes(
       new
       {
         input.Kind,
-        input.Body,
+        Body = normalizedBody,
         input.ReplyToEventId,
         Targets = input.Targets
           .OrderBy(target => target.ProfileId, StringComparer.Ordinal)
           .Select(target => target.ProfileId)
+          .ToArray(),
+        Attachments = attachments
+          .Select(a => new
+          {
+            a.Type,
+            a.Url,
+            a.MimeType,
+            a.Title,
+            a.Provider,
+            a.PreviewUrl,
+            a.Width,
+            a.Height,
+            a.MetadataJson
+          })
           .ToArray()
       });
     return Convert.ToHexString(SHA256.HashData(bytes));

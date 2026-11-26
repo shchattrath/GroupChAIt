@@ -1,4 +1,15 @@
-import type { AcpSessionSnapshot, AppState, Connection, ConfigInspect, GitSummary, Profile, ProfileInput, RoomNote } from "./types";
+import type {
+  AcpSessionSnapshot,
+  AppState,
+  Connection,
+  ConfigInspect,
+  GitSummary,
+  MediaSearchResult,
+  Profile,
+  ProfileInput,
+  RoomAttachmentInput,
+  RoomNote,
+} from "./types";
 
 export type {
   AcpChatMessage,
@@ -35,8 +46,10 @@ const enc = encodeURIComponent;
 
 export const api = {
   state: () => call<AppState>("GET", "/api/state"),
-  send: (body: string, targetProfileIds: string[], replyToEventId?: string) =>
-    call<{ eventId: string }>("POST", "/api/room/send", { body, targetProfileIds, replyToEventId }),
+  send: (body: string, targetProfileIds: string[], replyToEventId?: string, attachments?: RoomAttachmentInput[]) =>
+    call<{ eventId: string }>("POST", "/api/room/send", { body, targetProfileIds, replyToEventId, attachments }),
+  searchMedia: (type: string, query: string, limit = 8) =>
+    call<MediaSearchResult>("GET", `/api/media/search?type=${enc(type)}&q=${enc(query)}&limit=${limit}`),
   reactToEvent: (eventId: string, emoji: string) => call<unknown>("POST", "/api/room/react", { eventId, emoji }),
   setNote: (key: string, content: string) => call<RoomNote>("POST", "/api/room/notes", { key, content }),
   deleteNote: (key: string) => call<{ deleted: boolean }>("DELETE", `/api/room/notes/${enc(key)}`),

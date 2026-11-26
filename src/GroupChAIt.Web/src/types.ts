@@ -17,8 +17,60 @@ export interface RosterItem {
   accent: string;
   cwd: string | null;
   status: string;
+  responding?: boolean;
   clientKind: string | null;
   joinedAt: string;
+}
+
+export interface RoomAttachment {
+  id: string;
+  eventId: string;
+  type: string;
+  url: string;
+  mimeType: string | null;
+  title: string | null;
+  provider: string | null;
+  previewUrl: string | null;
+  width: number | null;
+  height: number | null;
+  metadataJson: string | null;
+}
+
+export interface RoomAttachmentInput {
+  type: string;
+  url: string;
+  mimeType?: string | null;
+  title?: string | null;
+  provider?: string | null;
+  previewUrl?: string | null;
+  width?: number | null;
+  height?: number | null;
+  metadataJson?: string | null;
+}
+
+export interface MediaSearchItem {
+  type: string;
+  url: string;
+  mimeType: string | null;
+  title: string | null;
+  provider: string;
+  previewUrl: string | null;
+  width: number | null;
+  height: number | null;
+}
+
+export interface MediaSearchResult {
+  configured: boolean;
+  provider: string | null;
+  items: MediaSearchItem[];
+  setupHint: string | null;
+}
+
+export interface MediaProviderStatus {
+  providerId: string;
+  attachmentType: string;
+  configured: boolean;
+  envVar: string;
 }
 
 export interface EventTarget {
@@ -44,6 +96,7 @@ export interface RoomEvent {
   createdAt: string;
   targets: EventTarget[];
   reactions?: RoomReaction[];
+  attachments?: RoomAttachment[];
 }
 
 export interface RoomReaction {
@@ -75,6 +128,7 @@ export interface AppState {
   roster: RosterItem[];
   events: RoomEvent[];
   notes: RoomNote[];
+  mediaProviders?: MediaProviderStatus[];
   acpSessions: AcpSessionSummary[];
 }
 
