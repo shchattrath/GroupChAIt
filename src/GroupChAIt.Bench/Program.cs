@@ -249,6 +249,23 @@ internal static class Bench
       (pendingBefore.Length > 0 && pendingBefore.SequenceEqual(pendingAfter) ? 1 : 0) +
       (profilesKept ? 1 : 0);
     Ratio(metrics, 3, "p3.restart_persistence_pct", checks, 3);
+
+    var ada = all[0];
+    var cy = all[2];
+    var setNote = await Cmd(ada.Client, "/note set arch-decision Use SQLite WAL for room state", null, ct);
+    var listed = await Cmd(ada.Client, "/note list", null, ct);
+    var rejoined = await Cmd(cy.Client, "/join", cy.Cwd, ct);
+    var persisted = (await rooms2.ListNotesAsync(ct)).Any(n => n.Key == "arch-decision");
+    var deleted = await Cmd(ada.Client, "/note delete ARCH-decision", null, ct);
+    bool HasNote(PipeCommandResult result) => result.Succeeded &&
+      result.Payload!.Value.GetProperty("notes").EnumerateArray()
+        .Any(n => n.GetProperty("key").GetString() == "arch-decision");
+    checks = (setNote.Succeeded && HasNote(setNote) ? 1 : 0) +
+      (HasNote(listed) ? 1 : 0) +
+      (HasNote(rejoined) ? 1 : 0) +
+      (persisted ? 1 : 0) +
+      (deleted.Succeeded && !HasNote(deleted) && (await rooms2.ListNotesAsync(ct)).Count == 0 ? 1 : 0);
+    Ratio(metrics, 3, "p3.shared_notes_roundtrip_pct", checks, 5);
   }
 
   private static async Task Pillar4(

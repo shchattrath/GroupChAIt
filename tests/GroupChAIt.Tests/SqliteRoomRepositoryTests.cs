@@ -181,6 +181,55 @@ public sealed class SqliteRoomRepositoryTests
       DateTimeOffset.UtcNow - startedAt < TimeSpan.FromSeconds(1));
   }
 
+  [Fact]
+  public async Task Notes_upsert_case_insensitively_delete_and_survive_restart()
+  {
+    await using var scope = await RoomTestScope.CreateAsync();
+    await scope.Repository.SetNoteAsync("Plan", "v1", "Ada");
+    var updated = await scope.Repository.SetNoteAsync("plan", "v2", "Bo");
+    await scope.Repository.SetNoteAsync("api", "REST", "Ada");
+
+    var reopened = new SqliteRoomRepository(Path.Combine(scope.Directory, "room.db"));
+    await reopened.InitializeAsync();
+    var notes = await reopened.ListNotesAsync();
+
+    Assert.Equal(["api", "plan"], notes.Select(n => n.Key));
+    var plan = notes.Single(n => n.Key == "plan");
+    Assert.Equal("v2", plan.Content);
+    Assert.Equal("Bo", plan.AuthorName);
+    Assert.Equal(updated.UpdatedAt.ToUnixTimeMilliseconds(), plan.UpdatedAt.ToUnixTimeMilliseconds());
+
+    Assert.True(await reopened.DeleteNoteAsync("PLAN"));
+    Assert.False(await reopened.DeleteNoteAsync("plan"));
+    Assert.Equal("api", Assert.Single(await reopened.ListNotesAsync()).Key);
+  }
+
+  [Theory]
+  [InlineData("", "text")]
+  [InlineData("has space", "text")]
+  [InlineData("bad.key", "text")]
+  [InlineData("k", "")]
+  [InlineData("k", "   ")]
+  public async Task Notes_reject_invalid_key_or_content(string key, string content)
+  {
+    await using var scope = await RoomTestScope.CreateAsync();
+
+    await Assert.ThrowsAsync<ArgumentException>(() =>
+      scope.Repository.SetNoteAsync(key, content, "Ada"));
+  }
+
+  [Fact]
+  public async Task Notes_enforce_length_limits()
+  {
+    await using var scope = await RoomTestScope.CreateAsync();
+
+    await scope.Repository.SetNoteAsync(new string('k', 64), new string('c', 2048), "Ada");
+    await Assert.ThrowsAsync<ArgumentException>(() =>
+      scope.Repository.SetNoteAsync(new string('k', 65), "x", "Ada"));
+    await Assert.ThrowsAsync<ArgumentException>(() =>
+      scope.Repository.SetNoteAsync("k", new string('c', 2049), "Ada"));
+  }
+
   private static RoomSendInput Message(
     string clientMessageId,
     IReadOnlyList<RoomTargetInput> targets,

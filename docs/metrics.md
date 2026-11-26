@@ -38,6 +38,7 @@ Percentile metrics use 20 samples per series (nearest-rank).
 |---|---|---|
 | `p3.cwd_roster_visibility_pct` | Every joined agent's self-reported `cwd` (path containing spaces) appears in the roster | 100 |
 | `p3.restart_persistence_pct` | After re-opening fresh repositories on the same DB files: room history, a target's pending (unacked) items, and profiles/tokens are identical | 100 |
+| `p3.shared_notes_roundtrip_pct` | `/note set` → `/note list` → fresh-join returns the note → survives repository restart → `/note delete` removes it (5 checks) | 100 |
 
 The shared `/note` metric is added in Task 2, once `/note` exists.
 

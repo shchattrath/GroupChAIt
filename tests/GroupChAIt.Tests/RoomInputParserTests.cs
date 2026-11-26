@@ -26,6 +26,42 @@ public sealed class RoomInputParserTests
   }
 
   [Fact]
+  public void Note_commands_parse_set_list_and_delete()
+  {
+    var set = Assert.IsType<ParsedNoteSetCommand>(
+      RoomInputParser.Parse("/note set api-style Use REST, not RPC."));
+    Assert.Equal("api-style", set.Key);
+    Assert.Equal("Use REST, not RPC.", set.Content);
+
+    Assert.IsType<ParsedNoteListCommand>(RoomInputParser.Parse("/NOTE list"));
+    Assert.Equal(
+      "api-style",
+      Assert.IsType<ParsedNoteDeleteCommand>(
+        RoomInputParser.Parse("/note delete api-style")).Key);
+  }
+
+  [Theory]
+  [InlineData("/note")]
+  [InlineData("/note set")]
+  [InlineData("/note set only-key")]
+  [InlineData("/note set bad.key text")]
+  [InlineData("/note delete")]
+  [InlineData("/note delete a b")]
+  [InlineData("/note list extra")]
+  [InlineData("/note frobnicate x")]
+  public void Note_commands_reject_malformed_input(string input)
+  {
+    Assert.IsType<ParsedInvalidCommand>(RoomInputParser.Parse(input));
+  }
+
+  [Fact]
+  public void Note_set_rejects_oversized_content()
+  {
+    Assert.IsType<ParsedInvalidCommand>(
+      RoomInputParser.Parse("/note set k " + new string('x', 2049)));
+  }
+
+  [Fact]
   public void SetStatus_enforces_ready_or_busy_enum()
   {
     var busy = Assert.IsType<ParsedSetStatusCommand>(

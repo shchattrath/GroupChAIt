@@ -44,6 +44,12 @@ public sealed record RoomAckResult(
   DateTimeOffset AcknowledgedAt,
   bool Duplicate);
 
+public sealed record RoomNote(
+  string Key,
+  string Content,
+  string AuthorName,
+  DateTimeOffset UpdatedAt);
+
 public sealed record RoomTargetInput(
   string ProfileId,
   string Name,

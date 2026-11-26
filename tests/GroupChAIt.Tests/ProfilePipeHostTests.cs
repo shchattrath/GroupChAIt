@@ -473,6 +473,90 @@ public sealed class ProfilePipeHostTests
     }
   }
 
+  [Fact]
+  public async Task Note_commands_require_join_and_notes_appear_on_join()
+  {
+    var scope = await ProfileScope.CreateAsync();
+    try
+    {
+      var author = await ConnectAsync(scope, "Architect");
+      var set = await scope.Handler.HandleAsync(
+        author.Connection,
+        Command(RoomToolNames.Command, new { input = "/note set db-choice Use SQLite WAL" }),
+        CancellationToken.None);
+      Assert.True(set.Succeeded);
+      Assert.Equal("note", set.Payload!.Value.GetProperty("action").GetString());
+      Assert.Equal("Architect", set.Payload!.Value.GetProperty("note").GetProperty("authorName").GetString());
+
+      var late = await ConnectAsync(scope, "Reviewer");
+      var joined = await scope.Handler.HandleAsync(
+        late.Connection,
+        Command(RoomToolNames.Command, new { input = "/join", cwd = @"C:\src\late" }),
+        CancellationToken.None);
+      var notes = joined.Payload!.Value.GetProperty("notes");
+      Assert.Equal("db-choice", Assert.Single(notes.EnumerateArray()).GetProperty("key").GetString());
+      Assert.Contains(
+        "Slack-short",
+        joined.Payload!.Value.GetProperty("instructions").GetString(),
+        StringComparison.Ordinal);
+
+      var deleted = await scope.Handler.HandleAsync(
+        late.Connection,
+        Command(RoomToolNames.Command, new { input = "/note delete DB-CHOICE" }),
+        CancellationToken.None);
+      Assert.True(deleted.Payload!.Value.GetProperty("deleted").GetBoolean());
+      Assert.Equal(0, deleted.Payload!.Value.GetProperty("notes").GetArrayLength());
+
+      var unjoined = await scope.Repository.CreateAsync(
+        new ProfileInput("Lurker", "#29C7D8", "Prompt."));
+      var accepted = await new ProfileBridgeHandshakeValidator(
+        scope.Repository,
+        scope.Connections).ValidateAsync(
+        new BridgeHandshake(GroupChAItProtocol.Version, "copilot-cli", "1.0.0", null, unjoined.RawToken),
+        CancellationToken.None);
+      var rejected = await scope.Handler.HandleAsync(
+        new PipeConnectionInfo(accepted.ConnectionId!, "copilot-cli", "1.0.0", null),
+        Command(RoomToolNames.Command, new { input = "/note list" }),
+        CancellationToken.None);
+      Assert.Equal(RoomErrorCodes.NotJoined, rejected.ErrorCode);
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
+  [Fact]
+  public async Task Signal_marks_unaddressed_and_everyone_as_broadcast_but_not_direct_mentions()
+  {
+    var scope = await ProfileScope.CreateAsync(withSignals: true);
+    try
+    {
+      var sender = await ConnectAsync(scope, "Architect");
+      await ConnectAsync(scope, "Reviewer");
+
+      foreach (var (text, expected) in new[]
+      {
+        ("@Reviewer take a look", false),
+        ("@everyone heads up", true),
+        ("anyone around?", true)
+      })
+      {
+        var sent = await scope.Handler.HandleAsync(
+          sender.Connection,
+          Command(RoomToolNames.Command, new { input = text }),
+          CancellationToken.None);
+        Assert.True(sent.Succeeded);
+        using var doc = JsonDocument.Parse(File.ReadAllText(scope.SignalPath));
+        Assert.Equal(expected, doc.RootElement.GetProperty("isBroadcast").GetBoolean());
+      }
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
   private static PipeCommand Command(string name, object payload)
   {
     return new(
@@ -527,7 +611,8 @@ public sealed class ProfilePipeHostTests
       string directory,
       SqliteProfileRepository repository,
       SqliteRoomRepository rooms,
-      ProfileConnectionRegistry connections)
+      ProfileConnectionRegistry connections,
+      RoomSignalWriter? signals)
     {
       Directory = directory;
       Repository = repository;
@@ -536,7 +621,8 @@ public sealed class ProfilePipeHostTests
       Handler = new ProfilePipeCommandHandler(
         connections,
         rooms,
-        Notifier);
+        Notifier,
+        signals);
     }
 
     public string Directory { get; }
@@ -546,7 +632,7 @@ public sealed class ProfilePipeHostTests
     public ProfilePipeCommandHandler Handler { get; }
     public RoomEventNotifier Notifier { get; } = new();
 
-    public static async Task<ProfileScope> CreateAsync()
+    public static async Task<ProfileScope> CreateAsync(bool withSignals = false)
     {
       var directory = Path.Combine(
         Path.GetTempPath(),
@@ -562,8 +648,13 @@ public sealed class ProfilePipeHostTests
         directory,
         repository,
         rooms,
-        new ProfileConnectionRegistry());
+        new ProfileConnectionRegistry(),
+        withSignals
+          ? new RoomSignalWriter(Path.Combine(directory, "signals"))
+          : null);
     }
+
+    public string SignalPath => Path.Combine(Directory, "signals", RoomSignalWriter.SignalFileName);
 
     public ValueTask DisposeAsync()
     {

@@ -32,6 +32,15 @@ public sealed record ParsedAckCommand(
   string EventId,
   string? Note) : ParsedRoomInput;
 
+public sealed record ParsedNoteSetCommand(
+  string Key,
+  string Content) : ParsedRoomInput;
+
+public sealed record ParsedNoteListCommand : ParsedRoomInput;
+
+public sealed record ParsedNoteDeleteCommand(
+  string Key) : ParsedRoomInput;
+
 public sealed record ParsedUnknownCommand(
   string CommandName) : ParsedRoomInput;
 
@@ -66,8 +75,14 @@ public static partial class RoomInputParser
       "read" => ParseRead(rest),
       "setstatus" => ParseSetStatus(rest),
       "ack" => ParseAck(rest),
+      "note" => ParseNote(rest),
       _ => new ParsedUnknownCommand(commandName)
     };
+  }
+
+  public static bool IsValidNoteKey(string? key)
+  {
+    return key is not null && NoteKeyPattern().IsMatch(key);
   }
 
   public static bool TryParseAvailability(
@@ -212,6 +227,50 @@ public static partial class RoomInputParser
     return new ParsedAckCommand(eventId, EmptyToNull(note));
   }
 
+  private static ParsedRoomInput ParseNote(string rest)
+  {
+    const string usage =
+      "Usage: /note set <key> <text> | /note list | /note delete <key>";
+    var (action, afterAction) = SplitFirstToken(rest);
+
+    switch (action.ToLowerInvariant())
+    {
+      case "list" when afterAction.Length == 0:
+        return new ParsedNoteListCommand();
+
+      case "set":
+      {
+        var (key, content) = SplitFirstToken(afterAction);
+        if (!IsValidNoteKey(key))
+        {
+          return new ParsedInvalidCommand(
+            "note",
+            "Note key must be 1-64 characters of letters, digits, '_' or '-'. " + usage);
+        }
+
+        if (content.Length is < 1 or > 2048)
+        {
+          return new ParsedInvalidCommand(
+            "note",
+            "Note text must be 1-2048 characters.");
+        }
+
+        return new ParsedNoteSetCommand(key, content);
+      }
+
+      case "delete":
+      {
+        var (key, extra) = SplitFirstToken(afterAction);
+        return IsValidNoteKey(key) && extra.Length == 0
+          ? new ParsedNoteDeleteCommand(key)
+          : new ParsedInvalidCommand("note", usage);
+      }
+
+      default:
+        return new ParsedInvalidCommand("note", usage);
+    }
+  }
+
   private static (string First, string Remainder) SplitFirstToken(string text)
   {
     var trimmed = text.Trim();
@@ -228,6 +287,9 @@ public static partial class RoomInputParser
   {
     return string.IsNullOrWhiteSpace(text) ? null : text;
   }
+
+  [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
+  private static partial Regex NoteKeyPattern();
 
   [GeneratedRegex(@"(?<!\w)@([A-Za-z0-9_-]+)\b", RegexOptions.CultureInvariant)]
   private static partial Regex MentionPattern();

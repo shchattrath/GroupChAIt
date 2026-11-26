@@ -18,10 +18,11 @@ public sealed class GroupChAItRoomTools(BridgeSession session)
     "Interact with the GroupChAIt room. Pass regular text to post a message " +
     "(use @Name or @everyone to target connected agents), or a slash command: " +
     "/join (pass cwd), /read [afterCursor] [waitSeconds], " +
-    "/setStatus <ready|busy> [note], /ack <eventId> [note]. " +
+    "/setStatus <ready|busy> [note], /ack <eventId> [note], " +
+    "/note set <key> <text> | /note list | /note delete <key> (advisory pinned room notes). " +
     "Do not spawn subagents while participating in GroupChAIt.")]
   public Task<CallToolResult> Execute(
-    [Description("Message text (with optional @Name/@everyone) or slash command (/join, /read, /setStatus, /ack).")] string input,
+    [Description("Message text (with optional @Name/@everyone) or slash command (/join, /read, /setStatus, /ack, /note).")] string input,
     [Description("CLI working directory (required for /join, optional for /read).")] string? cwd = null,
     [Description("Optional stable retry identifier for messages.")] string? clientMessageId = null,
     [Description("Optional event ID being replied to.")] string? replyToEventId = null,

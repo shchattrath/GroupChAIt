@@ -8,7 +8,8 @@ namespace GroupChAIt.Core.Rooms;
 
 public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
 {
-  private const int SchemaVersion = 2;
+  private const int SchemaVersion = 3;
+  private const int MaxNoteContentLength = 2048;
   private readonly string _connectionString =
     new SqliteConnectionStringBuilder
     {
@@ -87,6 +88,18 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       """
       CREATE INDEX IF NOT EXISTS ix_room_targets_pending
       ON room_event_targets(profile_id, acknowledged_at, event_id);
+      """,
+      cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      CREATE TABLE IF NOT EXISTS room_notes (
+        key TEXT PRIMARY KEY COLLATE NOCASE,
+        content TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
       """,
       cancellationToken);
     await ExecuteAsync(
@@ -393,6 +406,99 @@ public sealed class SqliteRoomRepository(string databasePath) : IRoomRepository
       cancellationToken);
     events.Reverse();
     return events;
+  }
+
+  public async Task<RoomNote> SetNoteAsync(
+    string key,
+    string content,
+    string authorName,
+    CancellationToken cancellationToken = default)
+  {
+    ValidateNoteKey(key);
+    ArgumentException.ThrowIfNullOrWhiteSpace(authorName);
+    var trimmed = content?.Trim();
+    if (string.IsNullOrEmpty(trimmed) || trimmed.Length > MaxNoteContentLength)
+    {
+      throw new ArgumentException(
+        $"Note content must be 1-{MaxNoteContentLength} characters.",
+        nameof(content));
+    }
+
+    var note = new RoomNote(key, trimmed, authorName, DateTimeOffset.UtcNow);
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var transaction =
+      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      INSERT INTO room_notes (key, content, author_name, updated_at)
+      VALUES ($key, $content, $authorName, $updatedAt)
+      ON CONFLICT(key) DO UPDATE SET
+        key = excluded.key,
+        content = excluded.content,
+        author_name = excluded.author_name,
+        updated_at = excluded.updated_at;
+      """,
+      cancellationToken,
+      ("$key", note.Key),
+      ("$content", note.Content),
+      ("$authorName", note.AuthorName),
+      ("$updatedAt", Format(note.UpdatedAt)));
+    await transaction.CommitAsync(cancellationToken);
+    return note;
+  }
+
+  public async Task<bool> DeleteNoteAsync(
+    string key,
+    CancellationToken cancellationToken = default)
+  {
+    ValidateNoteKey(key);
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var transaction =
+      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.Transaction = transaction;
+    command.CommandText = "DELETE FROM room_notes WHERE key = $key;";
+    Add(command, "$key", key);
+    var deleted = await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    await transaction.CommitAsync(cancellationToken);
+    return deleted;
+  }
+
+  public async Task<IReadOnlyList<RoomNote>> ListNotesAsync(
+    CancellationToken cancellationToken = default)
+  {
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText =
+      """
+      SELECT key, content, author_name, updated_at
+      FROM room_notes
+      ORDER BY key COLLATE NOCASE;
+      """;
+    var notes = new List<RoomNote>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken))
+    {
+      notes.Add(new RoomNote(
+        reader.GetString(0),
+        reader.GetString(1),
+        reader.GetString(2),
+        Parse(reader.GetString(3))));
+    }
+
+    return notes;
+  }
+
+  private static void ValidateNoteKey(string key)
+  {
+    if (!RoomInputParser.IsValidNoteKey(key))
+    {
+      throw new ArgumentException(
+        "Note key must be 1-64 characters of letters, digits, '_' or '-'.",
+        nameof(key));
+    }
   }
 
   private async Task<List<RoomEvent>> ReadEventsAsync(

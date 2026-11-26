@@ -18,6 +18,18 @@ let sending = false;
 let watcher = null;
 let debounceTimer = null;
 const inFlightTools = new Map();
+const JITTER_MIN_MS = 1000;
+const JITTER_MAX_MS = 4000;
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isPausedFor(signal) {
+  return (
+    signal.roomPaused === true ||
+    (Array.isArray(signal.pausedProfileIds) &&
+      signal.pausedProfileIds.includes(profileId))
+  );
+}
 
 function normalizeToolName(data) {
   const raw = String(data?.mcpToolName || data?.toolName || "");
@@ -111,22 +123,57 @@ async function checkSignal() {
   if (availability === "busy" && !directlyTargeted) {
     return;
   }
+  if (isPausedFor(signal)) {
+    return;
+  }
 
+  const broadcast = signal.isBroadcast === true;
   lastRungSeq = signal.seq;
-  sending = true;
+  let owned = false;
   try {
+    if (broadcast) {
+      // Stagger open chatter so agents do not all answer at once; direct @Name mentions skip this.
+      await delay(
+        JITTER_MIN_MS + Math.floor(Math.random() * (JITTER_MAX_MS - JITTER_MIN_MS + 1)),
+      );
+      const latest = readSignal();
+      if (
+        isBusy ||
+        sending ||
+        lastSeenSeq >= signal.seq ||
+        lastRungSeq !== signal.seq ||
+        (latest && isPausedFor(latest))
+      ) {
+        if (lastRungSeq === signal.seq) {
+          lastRungSeq = lastSeenSeq;
+        }
+        return;
+      }
+    }
+    sending = true;
+    owned = true;
     const kind = typeof signal.kind === "string" ? signal.kind : "message";
+    const relevance = broadcast
+      ? " This was not addressed only to you: only reply if relevant to your role; " +
+        "otherwise stay quiet (no politeness loops, keep replies Slack-short)."
+      : "";
     await session.send({
       prompt:
         `[GroupChAIt] New room ${kind} (seq ${signal.seq}) for ${profileName}. ` +
         "Call groupchait with '/read' now, reply if appropriate, " +
-        "and call '/ack <eventId>' for targeted events. Do not spawn subagents.",
+        "and call '/ack <eventId>' for targeted events." +
+        relevance +
+        " Do not spawn subagents.",
       mode: "enqueue",
     });
   } catch {
-    lastRungSeq = lastSeenSeq;
+    if (lastRungSeq === signal.seq) {
+      lastRungSeq = lastSeenSeq;
+    }
   } finally {
-    sending = false;
+    if (owned) {
+      sending = false;
+    }
   }
 }
 

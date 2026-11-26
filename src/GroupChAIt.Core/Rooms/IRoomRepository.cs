@@ -26,4 +26,17 @@ public interface IRoomRepository
   Task<IReadOnlyList<RoomEvent>> ListRecentAsync(
     int limit,
     CancellationToken cancellationToken = default);
+
+  Task<RoomNote> SetNoteAsync(
+    string key,
+    string content,
+    string authorName,
+    CancellationToken cancellationToken = default);
+
+  Task<bool> DeleteNoteAsync(
+    string key,
+    CancellationToken cancellationToken = default);
+
+  Task<IReadOnlyList<RoomNote>> ListNotesAsync(
+    CancellationToken cancellationToken = default);
 }
