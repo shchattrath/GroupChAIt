@@ -49,7 +49,7 @@ public sealed class ProfilePipeHostTests
         instructions,
         StringComparison.Ordinal);
       Assert.Contains(
-        "waitSeconds=25",
+        "Do not spawn subagents",
         instructions,
         StringComparison.Ordinal);
     }
@@ -418,6 +418,54 @@ public sealed class ProfilePipeHostTests
 
       Assert.False(sent.Succeeded);
       Assert.Equal(RoomErrorCodes.InvalidArgument, sent.ErrorCode);
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
+  [Fact]
+  public async Task Unified_command_handles_setStatus_mentions_read_and_ack()
+  {
+    var scope = await ProfileScope.CreateAsync();
+    try
+    {
+      var sender = await ConnectAsync(scope, "Architect");
+      var target = await ConnectAsync(scope, "Reviewer");
+
+      var setBusy = await scope.Handler.HandleAsync(
+        target.Connection,
+        Command(RoomToolNames.Command, new { input = "/setStatus busy reviewing PR" }),
+        CancellationToken.None);
+      Assert.True(setBusy.Succeeded);
+      Assert.Equal("setStatus", setBusy.Payload!.Value.GetProperty("action").GetString());
+      Assert.Equal("busy", setBusy.Payload!.Value.GetProperty("availability").GetString());
+
+      var sent = await scope.Handler.HandleAsync(
+        sender.Connection,
+        Command(
+          RoomToolNames.Command,
+          new { input = "Hey @Reviewer please check @UnknownHandle" }),
+        CancellationToken.None);
+      Assert.True(sent.Succeeded);
+      var eventId = sent.Payload!.Value.GetProperty("eventId").GetString()!;
+
+      var read = await scope.Handler.HandleAsync(
+        target.Connection,
+        Command(RoomToolNames.Command, new { input = $"/read {target.InitialCursor} 0" }),
+        CancellationToken.None);
+      Assert.True(read.Succeeded);
+      Assert.Equal(
+        eventId,
+        read.Payload!.Value.GetProperty("pending")[0].GetProperty("eventId").GetString());
+
+      var ack = await scope.Handler.HandleAsync(
+        target.Connection,
+        Command(RoomToolNames.Command, new { input = $"/ack {eventId} looks good" }),
+        CancellationToken.None);
+      Assert.True(ack.Succeeded);
+      Assert.Equal("ack", ack.Payload!.Value.GetProperty("action").GetString());
     }
     finally
     {

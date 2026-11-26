@@ -11,32 +11,30 @@ namespace GroupChAIt.Tests;
 public sealed class McpBridgeTests
 {
   [Fact]
-  public void Bridge_exposes_only_the_four_provider_neutral_room_tools()
+  public void Bridge_exposes_one_unified_room_tool_with_no_subagent_rule()
   {
-    var toolNames = typeof(GroupChAItRoomTools)
+    var methods = typeof(GroupChAItRoomTools)
       .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
-      .Select(method => method.GetCustomAttribute<McpServerToolAttribute>()?.Name)
-      .OfType<string>()
-      .Order()
+      .Where(method => method.GetCustomAttribute<McpServerToolAttribute>() is not null)
       .ToArray();
 
+    var execute = Assert.Single(methods);
     Assert.Equal(
-      [
-        RoomToolNames.Acknowledge,
-        RoomToolNames.Join,
-        RoomToolNames.Read,
-        RoomToolNames.Send
-      ],
-      toolNames);
+      RoomToolNames.Command,
+      execute.GetCustomAttribute<McpServerToolAttribute>()?.Name);
+    Assert.Contains(
+      "Do not spawn subagents",
+      execute.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()?.Description ?? "",
+      StringComparison.Ordinal);
   }
 
   [Fact]
-  public void Join_tool_has_no_model_visible_token_argument()
+  public void Unified_tool_has_no_model_visible_token_argument()
   {
-    var join = typeof(GroupChAItRoomTools).GetMethod(
-      nameof(GroupChAItRoomTools.Join));
+    var execute = typeof(GroupChAItRoomTools).GetMethod(
+      nameof(GroupChAItRoomTools.Execute));
 
-    var parameters = join!.GetParameters().Select(parameter => parameter.Name);
+    var parameters = execute!.GetParameters().Select(parameter => parameter.Name);
 
     Assert.DoesNotContain("token", parameters);
     Assert.DoesNotContain("profileToken", parameters);
@@ -85,10 +83,10 @@ public sealed class McpBridgeTests
       name => environment.GetValueOrDefault(name));
     var tools = new GroupChAItRoomTools(session);
 
-    var result = await tools.Join(
+    var result = await tools.Execute(
+      "/join ready",
       @"C:\src\GroupChAIt",
-      "building the transport",
-      CancellationToken.None);
+      cancellationToken: CancellationToken.None);
 
     stop.Cancel();
     await IgnoreCancellationAsync(hostTask);
@@ -109,7 +107,8 @@ public sealed class McpBridgeTests
       _ => null);
     var tools = new GroupChAItRoomTools(session);
 
-    var result = await tools.Join(
+    var result = await tools.Execute(
+      "/join",
       @"C:\src\GroupChAIt",
       cancellationToken: CancellationToken.None);
 
@@ -143,7 +142,8 @@ public sealed class McpBridgeTests
       name => environment.GetValueOrDefault(name));
     var tools = new GroupChAItRoomTools(session);
 
-    var join = await tools.Join(
+    var join = await tools.Execute(
+      "/join",
       @"C:\src\reconnect",
       cancellationToken: CancellationToken.None);
     Assert.False(join.IsError);
@@ -159,7 +159,9 @@ public sealed class McpBridgeTests
       () => Interlocked.Increment(ref readCount));
     var secondHostTask = secondHost.RunAsync(secondStop.Token);
 
-    var read = await tools.Read(cancellationToken: CancellationToken.None);
+    var read = await tools.Execute(
+      "/read",
+      cancellationToken: CancellationToken.None);
 
     secondStop.Cancel();
     await IgnoreCancellationAsync(secondHostTask);
@@ -217,12 +219,18 @@ public sealed class McpBridgeTests
         new BridgeHandshakeResult(true, Guid.NewGuid().ToString("N"), null, null)),
       new DelegateCommandHandler((_, command, _) =>
       {
-        if (command.Name == RoomToolNames.Join)
+        var inputText = command.Name == RoomToolNames.Command &&
+          command.Payload.TryGetProperty("input", out var inputEl)
+          ? inputEl.GetString() ?? ""
+          : "";
+        if (command.Name == RoomToolNames.Join ||
+            inputText.StartsWith("/join", StringComparison.OrdinalIgnoreCase))
         {
           onJoin();
         }
 
-        if (command.Name == RoomToolNames.Read)
+        if (command.Name == RoomToolNames.Read ||
+            inputText.StartsWith("/read", StringComparison.OrdinalIgnoreCase))
         {
           onRead();
         }

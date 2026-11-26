@@ -14,6 +14,7 @@ public sealed class BridgeSession(
 {
   private readonly SemaphoreSlim _operationGate = new(1, 1);
   private GroupChAItPipeClient? _client;
+  private string? _lastJoinCommand;
   private JsonElement? _lastJoinPayload;
   private BridgeConnectionSettings? _settings;
 
@@ -47,12 +48,9 @@ public sealed class BridgeSession(
             }
           }
 
-          if (result.Succeeded &&
-              string.Equals(
-                command,
-                RoomToolNames.Join,
-                StringComparison.Ordinal))
+          if (result.Succeeded && IsJoinCall(command, pipePayload))
           {
+            _lastJoinCommand = command;
             _lastJoinPayload = pipePayload.Clone();
           }
 
@@ -142,10 +140,11 @@ public sealed class BridgeSession(
 
     _client = client;
 
-    if (_lastJoinPayload is JsonElement joinPayload)
+    if (_lastJoinPayload is JsonElement joinPayload &&
+        _lastJoinCommand is not null)
     {
       var rejoin = await client.SendAsync(
-        RoomToolNames.Join,
+        _lastJoinCommand,
         joinPayload,
         cancellationToken);
 
@@ -159,6 +158,26 @@ public sealed class BridgeSession(
     }
 
     return client;
+  }
+
+  private static bool IsJoinCall(string command, JsonElement payload)
+  {
+    if (string.Equals(command, RoomToolNames.Join, StringComparison.Ordinal))
+    {
+      return true;
+    }
+
+    if (string.Equals(command, RoomToolNames.Command, StringComparison.Ordinal) &&
+        payload.TryGetProperty("input", out var inputElement) &&
+        inputElement.ValueKind == JsonValueKind.String)
+    {
+      var trimmed = inputElement.GetString()?.Trim();
+      return trimmed is not null &&
+        (trimmed.Equals("/join", StringComparison.OrdinalIgnoreCase) ||
+         trimmed.StartsWith("/join ", StringComparison.OrdinalIgnoreCase));
+    }
+
+    return false;
   }
 
   private static bool IsClosedConnection(PipeCommandResult result)

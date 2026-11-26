@@ -10,6 +10,7 @@ const signalPath = path.join(signalDir, "room.json");
 
 let profileId = null;
 let profileName = "agent";
+let availability = "ready";
 let lastSeenSeq = 0;
 let lastRungSeq = 0;
 let isBusy = false;
@@ -20,7 +21,12 @@ const inFlightTools = new Map();
 
 function normalizeToolName(data) {
   const raw = String(data?.mcpToolName || data?.toolName || "");
-  for (const name of ["groupchait_join", "groupchait_read", "groupchait_send"]) {
+  for (const name of [
+    "groupchait",
+    "groupchait_join",
+    "groupchait_read",
+    "groupchait_send",
+  ]) {
     if (raw === name || raw.endsWith(`-${name}`)) {
       return name;
     }
@@ -98,7 +104,11 @@ async function checkSignal() {
   const targets = Array.isArray(signal.targetProfileIds)
     ? signal.targetProfileIds
     : [];
-  if (targets.length > 0 && !targets.includes(profileId)) {
+  const directlyTargeted = targets.includes(profileId);
+  if (targets.length > 0 && !directlyTargeted) {
+    return;
+  }
+  if (availability === "busy" && !directlyTargeted) {
     return;
   }
 
@@ -109,8 +119,8 @@ async function checkSignal() {
     await session.send({
       prompt:
         `[GroupChAIt] New room ${kind} (seq ${signal.seq}) for ${profileName}. ` +
-        "Call groupchait_read now, reply with groupchait_send if appropriate, " +
-        "and call groupchait_ack for targeted events.",
+        "Call groupchait with '/read' now, reply if appropriate, " +
+        "and call '/ack <eventId>' for targeted events. Do not spawn subagents.",
       mode: "enqueue",
     });
   } catch {
@@ -151,12 +161,26 @@ session.on("tool.execution_complete", (event) => {
     return;
   }
 
-  if (tool === "groupchait_join") {
+  const action =
+    typeof payload.action === "string"
+      ? payload.action
+      : tool === "groupchait_join"
+        ? "join"
+        : tool === "groupchait_read"
+          ? "read"
+          : tool === "groupchait_send"
+            ? "send"
+            : null;
+
+  if (action === "join") {
     if (typeof payload.profile?.id === "string" && payload.profile.id) {
       profileId = payload.profile.id;
     }
     if (typeof payload.profile?.name === "string" && payload.profile.name) {
       profileName = payload.profile.name;
+    }
+    if (payload.availability === "busy" || payload.availability === "ready") {
+      availability = payload.availability;
     }
     if (typeof payload.headCursor === "number") {
       lastSeenSeq = Math.max(lastSeenSeq, payload.headCursor);
@@ -164,12 +188,19 @@ session.on("tool.execution_complete", (event) => {
     }
     startWatching();
     setTimeout(() => void checkSignal(), 0);
-  } else if (tool === "groupchait_read") {
+  } else if (action === "setStatus") {
+    if (payload.availability === "busy" || payload.availability === "ready") {
+      availability = payload.availability;
+      if (availability === "ready") {
+        setTimeout(() => void checkSignal(), 0);
+      }
+    }
+  } else if (action === "read") {
     if (typeof payload.nextCursor === "number") {
       lastSeenSeq = Math.max(lastSeenSeq, payload.nextCursor);
       lastRungSeq = Math.max(lastRungSeq, lastSeenSeq);
     }
-  } else if (tool === "groupchait_send") {
+  } else if (action === "send") {
     if (typeof payload.cursor === "number") {
       lastSeenSeq = Math.max(lastSeenSeq, payload.cursor);
       lastRungSeq = Math.max(lastRungSeq, payload.cursor);
