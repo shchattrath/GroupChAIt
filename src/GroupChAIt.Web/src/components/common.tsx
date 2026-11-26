@@ -87,6 +87,7 @@ export function useAppState() {
   const [state, setState] = useState<AppState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
+  const [version, setVersion] = useState(0);
   const busy = useRef(false);
   const dirty = useRef(false);
 
@@ -100,6 +101,7 @@ export function useAppState() {
       do {
         dirty.current = false;
         setState(await api.state());
+        setVersion((v) => v + 1);
         setError(null);
       } while (dirty.current);
     } catch (e) {
@@ -121,7 +123,7 @@ export function useAppState() {
     return () => es.close();
   }, [refresh]);
 
-  return { state, error, live, refresh };
+  return { state, error, live, refresh, version };
 }
 
 export function Drawer({ title, subtitle, onClose, children }: { title: string; subtitle?: ReactNode; onClose: () => void; children: ReactNode }) {

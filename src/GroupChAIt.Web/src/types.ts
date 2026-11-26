@@ -66,6 +66,7 @@ export interface AppState {
   roster: RosterItem[];
   events: RoomEvent[];
   notes: RoomNote[];
+  acpSessions: AcpSessionSummary[];
 }
 
 export interface Connection {
@@ -95,4 +96,50 @@ export interface ProfileInput {
   displayName: string;
   accent: string;
   personalityPrompt: string;
+}
+
+export type AcpStatus = "starting" | "ready" | "stopped" | "error";
+
+export interface AcpSessionSummary {
+  profileId: string;
+  status: AcpStatus;
+  cwd: string | null;
+  isWorking: boolean;
+  pendingPermissionCount: number;
+  updatedAt: string;
+}
+
+export interface AcpChatMessage {
+  id: string;
+  role: "user" | "assistant" | "tool" | "system";
+  text: string;
+  createdAt: string;
+}
+
+export interface AcpPermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
+export interface AcpPendingPermission {
+  requestId: string;
+  toolCallId: string | null;
+  title: string;
+  detail: string | null;
+  options: AcpPermissionOption[];
+  requestedAt: string;
+}
+
+export interface AcpSessionSnapshot {
+  profileId: string;
+  status: AcpStatus;
+  cwd: string | null;
+  sessionId: string | null;
+  isWorking: boolean;
+  error: string | null;
+  messages: AcpChatMessage[];
+  permissions: AcpPendingPermission[];
+  startedAt: string | null;
+  updatedAt: string;
 }

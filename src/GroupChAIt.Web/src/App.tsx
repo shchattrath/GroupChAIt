@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
+import { AgentChatView, uiState } from "./components/AgentChatView";
 import { AgentsView } from "./components/AgentsView";
+import { Avatar } from "./components/Avatars";
 import { HealthView } from "./components/HealthView";
 import { RoomView } from "./components/RoomView";
 import { useAppState, useToast } from "./components/common";
@@ -12,9 +14,11 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 export function App() {
-  const { state, error, live, refresh } = useAppState();
+  const { state, error, live, refresh, version } = useAppState();
   const [tab, setTab] = useState<Tab>("room");
+  const [chatId, setChatId] = useState<string | null>(null);
   const { show, node } = useToast();
+  const chatProfile = chatId ? state?.profiles.find((p) => p.id === chatId) : undefined;
 
   return (
     <div className="shell">
@@ -25,20 +29,60 @@ export function App() {
         </div>
         <div className="tabs" role="tablist">
           {TABS.map((t) => (
-            <button key={t.id} role="tab" aria-selected={tab === t.id} className={"tab" + (tab === t.id ? " active" : "")} onClick={() => setTab(t.id)}>
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={!chatProfile && tab === t.id}
+              className={"tab" + (!chatProfile && tab === t.id ? " active" : "")}
+              onClick={() => {
+                setChatId(null);
+                setTab(t.id);
+              }}
+            >
               {t.label}
             </button>
           ))}
         </div>
+        {state && state.profiles.length > 0 ? (
+          <div className="direct">
+            <div className="rail-title">Direct Chats</div>
+            {state.profiles.map((p) => {
+              const s = state.acpSessions?.find((a) => a.profileId === p.id);
+              const ui = uiState(s?.status, s?.isWorking);
+              const pending = s?.pendingPermissionCount ?? 0;
+              return (
+                <button
+                  key={p.id}
+                  className={"nav-item direct-item" + (chatProfile?.id === p.id ? " active" : "")}
+                  style={{ "--accent": p.accent } as CSSProperties}
+                  aria-current={chatProfile?.id === p.id ? "page" : undefined}
+                  onClick={() => setChatId(p.id)}
+                >
+                  <Avatar seed={p.id} accent={p.accent} size={24} />
+                  <span className="ellipsis grow">@{p.displayName}</span>
+                  {pending > 0 ? (
+                    <span className="perm-badge" title={`${pending} permission request${pending === 1 ? "" : "s"} waiting`}>
+                      !{pending > 1 ? pending : ""}
+                    </span>
+                  ) : null}
+                  <i className={`status-dot ${ui}`} title={ui} />
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <span className={"live" + (live ? " on" : "")} title={live ? "Live" : "Reconnecting…"}>
           <i className="dot" />
           {live ? "Live" : "Offline"}
         </span>
       </nav>
-      <main className="view" key={tab}>
+      <main className="view" key={chatProfile ? `chat-${chatProfile.id}` : tab}>
         {!state ? (
           <div className="empty">{error ? `Can't reach the host: ${error}` : "Loading…"}</div>
+        ) : chatProfile ? (
+          <AgentChatView profile={chatProfile} state={state} version={version} refresh={refresh} toast={show} />
         ) : tab === "room" ? (
+
           <RoomView state={state} refresh={refresh} toast={show} />
         ) : tab === "agents" ? (
           <AgentsView state={state} refresh={refresh} toast={show} />

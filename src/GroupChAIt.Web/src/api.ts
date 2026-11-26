@@ -1,4 +1,13 @@
-import type { AppState, Connection, ConfigInspect, GitSummary, Profile, ProfileInput, RoomNote } from "./types";
+import type { AcpSessionSnapshot, AppState, Connection, ConfigInspect, GitSummary, Profile, ProfileInput, RoomNote } from "./types";
+
+export type {
+  AcpChatMessage,
+  AcpPendingPermission,
+  AcpPermissionOption,
+  AcpSessionSnapshot,
+  AcpSessionSummary,
+  AppState,
+} from "./types";
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -40,4 +49,12 @@ export const api = {
   deleteProfile: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/profiles/${enc(id)}`),
   regenerate: (id: string) => call<{ profile: Profile; connection: Connection }>("POST", `/api/profiles/${enc(id)}/regenerate`),
   config: (id: string) => call<ConfigInspect>("GET", `/api/profiles/${enc(id)}/config`),
+  getAcpSession: (profileId: string) => call<AcpSessionSnapshot>("GET", `/api/acp/${enc(profileId)}`),
+  startAcpSession: (profileId: string, cwd: string, allowGroupChaitTool: boolean) =>
+    call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/start`, { cwd, allowGroupChaitTool }),
+  sendAcpPrompt: (profileId: string, text: string) => call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/prompt`, { text }),
+  resolveAcpPermission: (profileId: string, requestId: string, optionId?: string | null) =>
+    call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/permission`, { requestId, optionId: optionId ?? null }),
+  cancelAcpTurn: (profileId: string) => call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/cancel`),
+  stopAcpSession: (profileId: string) => call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/stop`),
 };
