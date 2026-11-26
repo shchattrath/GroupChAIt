@@ -1,3 +1,4 @@
+using GroupChAIt.Core.Connections;
 using GroupChAIt.Core.Profiles;
 using GroupChAIt.Core.Rooms;
 using GroupChAIt.Core.Transport;
@@ -49,6 +50,15 @@ internal sealed class LocalAppHost : IAsyncDisposable
 
     await _profiles.InitializeAsync(cancellationToken).ConfigureAwait(false);
     await _rooms.InitializeAsync(cancellationToken).ConfigureAwait(false);
+
+    try
+    {
+      CopilotDoorbellExtensionInstaller.Install();
+    }
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+    {
+      Console.Error.WriteLine(error);
+    }
 
     var host = new GroupChAItPipeHost(
       PipeNameProvider.GetCurrentUserName(),

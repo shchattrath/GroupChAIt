@@ -1,0 +1,181 @@
+import { existsSync, mkdirSync, readFileSync, watch } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { joinSession } from "@microsoft/copilot-sdk/extension";
+
+const localAppData =
+  process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+const signalDir = path.join(localAppData, "GroupChAIt", "signals");
+const signalPath = path.join(signalDir, "room.json");
+
+let profileId = null;
+let profileName = "agent";
+let lastSeenSeq = 0;
+let lastRungSeq = 0;
+let isBusy = false;
+let sending = false;
+let watcher = null;
+let debounceTimer = null;
+const inFlightTools = new Map();
+
+function normalizeToolName(data) {
+  const raw = String(data?.mcpToolName || data?.toolName || "");
+  for (const name of ["groupchait_join", "groupchait_read", "groupchait_send"]) {
+    if (raw === name || raw.endsWith(`-${name}`)) {
+      return name;
+    }
+  }
+  return null;
+}
+
+function extractResultPayload(result) {
+  if (result?.structuredContent?.result) {
+    return result.structuredContent.result;
+  }
+  const text = result?.contents?.[0]?.text ?? result?.content;
+  if (typeof text !== "string" || text.length === 0) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed?.result ?? parsed;
+  } catch {
+    return null;
+  }
+}
+
+function readSignal() {
+  if (!existsSync(signalPath)) {
+    return null;
+  }
+  try {
+    return JSON.parse(readFileSync(signalPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function startWatching() {
+  if (watcher) {
+    return;
+  }
+  try {
+    mkdirSync(signalDir, { recursive: true });
+    watcher = watch(signalDir, () => {
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void checkSignal();
+      }, 50);
+    });
+  } catch {
+    // Fallback safety timer below still polls if fs.watch cannot attach.
+  }
+}
+
+const session = await joinSession();
+
+async function checkSignal() {
+  if (!profileId || isBusy || sending) {
+    return;
+  }
+
+  const signal = readSignal();
+  if (!signal || typeof signal.seq !== "number") {
+    return;
+  }
+  if (signal.seq <= lastSeenSeq || signal.seq <= lastRungSeq) {
+    return;
+  }
+  if (signal.authorProfileId && signal.authorProfileId === profileId) {
+    lastSeenSeq = Math.max(lastSeenSeq, signal.seq);
+    lastRungSeq = Math.max(lastRungSeq, signal.seq);
+    return;
+  }
+
+  const targets = Array.isArray(signal.targetProfileIds)
+    ? signal.targetProfileIds
+    : [];
+  if (targets.length > 0 && !targets.includes(profileId)) {
+    return;
+  }
+
+  lastRungSeq = signal.seq;
+  sending = true;
+  try {
+    const kind = typeof signal.kind === "string" ? signal.kind : "message";
+    await session.send({
+      prompt:
+        `[GroupChAIt] New room ${kind} (seq ${signal.seq}) for ${profileName}. ` +
+        "Call groupchait_read now, reply with groupchait_send if appropriate, " +
+        "and call groupchait_ack for targeted events.",
+      mode: "enqueue",
+    });
+  } catch {
+    lastRungSeq = lastSeenSeq;
+  } finally {
+    sending = false;
+  }
+}
+
+session.on("assistant.turn_start", () => {
+  isBusy = true;
+});
+
+session.on("session.idle", () => {
+  isBusy = false;
+  setTimeout(() => void checkSignal(), 0);
+});
+
+session.on("tool.execution_start", (event) => {
+  const tool = normalizeToolName(event?.data);
+  if (tool && event?.data?.toolCallId) {
+    inFlightTools.set(event.data.toolCallId, tool);
+  }
+});
+
+session.on("tool.execution_complete", (event) => {
+  const callId = event?.data?.toolCallId;
+  const tool = callId ? inFlightTools.get(callId) : null;
+  if (callId) {
+    inFlightTools.delete(callId);
+  }
+  if (!tool || !event?.data?.success) {
+    return;
+  }
+
+  const payload = extractResultPayload(event.data.result);
+  if (!payload || typeof payload !== "object") {
+    return;
+  }
+
+  if (tool === "groupchait_join") {
+    if (typeof payload.profile?.id === "string" && payload.profile.id) {
+      profileId = payload.profile.id;
+    }
+    if (typeof payload.profile?.name === "string" && payload.profile.name) {
+      profileName = payload.profile.name;
+    }
+    if (typeof payload.headCursor === "number") {
+      lastSeenSeq = Math.max(lastSeenSeq, payload.headCursor);
+      lastRungSeq = Math.max(lastRungSeq, lastSeenSeq);
+    }
+    startWatching();
+    setTimeout(() => void checkSignal(), 0);
+  } else if (tool === "groupchait_read") {
+    if (typeof payload.nextCursor === "number") {
+      lastSeenSeq = Math.max(lastSeenSeq, payload.nextCursor);
+      lastRungSeq = Math.max(lastRungSeq, lastSeenSeq);
+    }
+  } else if (tool === "groupchait_send") {
+    if (typeof payload.cursor === "number") {
+      lastSeenSeq = Math.max(lastSeenSeq, payload.cursor);
+      lastRungSeq = Math.max(lastRungSeq, payload.cursor);
+    }
+  }
+});
+
+// Safety check in case a Windows directory watch event is coalesced while busy.
+setInterval(() => void checkSignal(), 10000).unref();

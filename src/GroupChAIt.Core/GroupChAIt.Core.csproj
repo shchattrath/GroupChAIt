@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <EmbeddedResource Include="Connections\copilot-doorbell.mjs" />
   </ItemGroup>
 
 </Project>

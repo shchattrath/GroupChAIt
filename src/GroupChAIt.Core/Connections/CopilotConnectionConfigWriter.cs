@@ -54,7 +54,7 @@ public sealed class CopilotConnectionConfigWriter(string configDirectory)
 
     return new ProfileConnectionConfig(
       configPath,
-      $"copilot --additional-mcp-config \"@{configPath}\"",
+      $"copilot --experimental --additional-mcp-config \"@{configPath}\"",
       ClientKind);
   }
 
@@ -69,7 +69,7 @@ public sealed class CopilotConnectionConfigWriter(string configDirectory)
     var path = GetPath(profileId);
     return new ProfileConnectionConfig(
       path,
-      $"copilot --additional-mcp-config \"@{path}\"",
+      $"copilot --experimental --additional-mcp-config \"@{path}\"",
       ClientKind);
   }
 
