@@ -36,6 +36,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   private const string TokenEnvName = "GROUPCHAIT_PROFILE_TOKEN";
   private static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(3);
   private static readonly TimeSpan KeepAlive = TimeSpan.FromSeconds(15);
+  private static readonly TimeSpan SseDebounce = TimeSpan.FromMilliseconds(50);
 
   private static readonly Dictionary<string, string> MimeTypes =
     new(StringComparer.OrdinalIgnoreCase)
@@ -55,11 +56,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   private readonly LocalWebApiOptions _options;
   private readonly string _wwwRoot;
   private readonly CancellationTokenSource _stop = new();
-  private readonly object _pauseGate = new();
   private HttpListener? _listener;
   private Task? _acceptLoop;
-  private bool _roomPaused;
-  private IReadOnlyList<string> _pausedProfileIds = [];
 
   public LocalWebApiServer(LocalWebApiOptions options)
   {
@@ -380,12 +378,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         var paused = (body.PausedProfileIds ?? [])
           .Distinct(StringComparer.Ordinal)
           .ToArray();
-        lock (_pauseGate)
-        {
-          _roomPaused = body.RoomPaused.Value;
-          _pausedProfileIds = paused;
-          _options.Signals.UpdatePauseState(_roomPaused, paused);
-        }
+        _options.Signals.UpdatePauseState(body.RoomPaused.Value, paused);
 
         _options.RoomChanged.Pulse();
         await WriteJsonAsync(
@@ -452,7 +445,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     }
 
     _ = _options.ConfigWriter.GetPath(profileId);
-    if (await FindProfileAsync(profileId, ct) is null)
+    if (action != "" && await FindProfileAsync(profileId, ct) is null)
     {
       await WriteJsonAsync(response, 404, new { error = "Profile not found." });
       return;
@@ -519,13 +512,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     var events = await _options.Rooms.ListRecentAsync(200, ct);
     var notes = await _options.Rooms.ListNotesAsync(ct);
     var dbSize = File.Exists(_options.DbPath) ? new FileInfo(_options.DbPath).Length : 0L;
-    bool roomPaused;
-    IReadOnlyList<string> pausedIds;
-    lock (_pauseGate)
-    {
-      roomPaused = _roomPaused;
-      pausedIds = _pausedProfileIds;
-    }
+    var roomPaused = _options.Signals.IsRoomPaused;
+    var pausedIds = _options.Signals.PausedProfileIds;
 
     return new
     {
@@ -722,7 +710,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     }
 
     var allConnected = joined.Count > 0 && joined.All(item => seen.Contains(item.Profile.Id));
-    var isBroadcast = targets.Count == 0 || allConnected;
+    // An unknown @handle names someone, so it must not wake the whole room.
+    var isBroadcast = body.TargetProfileIds is { Count: > 0 }
+      ? allConnected
+      : message.MentionsEveryone || message.MentionedHandles.Count == 0 || allConnected;
     var sent = await _options.Rooms.SendAsync(
       new RoomSendInput(
         Guid.NewGuid().ToString("N"),
@@ -736,7 +727,6 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         body.ReplyToEventId,
         targets),
       ct);
-    _options.RoomChanged.Pulse();
     if (!sent.Duplicate)
     {
       _options.Signals.Write(new RoomSignal(
@@ -748,6 +738,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         IsBroadcast: isBroadcast));
     }
 
+    _options.RoomChanged.Pulse();
     await WriteJsonAsync(response, 200, new
     {
       eventId = sent.EventId,
@@ -765,16 +756,49 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     response.SendChunked = true;
     response.Headers["Cache-Control"] = "no-cache";
 
+    var gate = new object();
+    var roomDirty = false;
+    var rosterDirty = false;
+    var dirtyAcp = new HashSet<string>(StringComparer.Ordinal);
     var signal = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     {
       FullMode = BoundedChannelFullMode.DropWrite
     });
-    void OnChanged(object? sender, EventArgs args) => signal.Writer.TryWrite(true);
-    _options.Connections.Changed += OnChanged;
-    _options.RoomChanged.Changed += OnChanged;
+    void OnRoom(object? sender, EventArgs args)
+    {
+      lock (gate)
+      {
+        roomDirty = true;
+      }
+
+      signal.Writer.TryWrite(true);
+    }
+
+    void OnRoster(object? sender, EventArgs args)
+    {
+      lock (gate)
+      {
+        rosterDirty = true;
+      }
+
+      signal.Writer.TryWrite(true);
+    }
+
+    void OnAcp(string profileId)
+    {
+      lock (gate)
+      {
+        dirtyAcp.Add(profileId);
+      }
+
+      signal.Writer.TryWrite(true);
+    }
+
+    _options.Connections.Changed += OnRoster;
+    _options.RoomChanged.Changed += OnRoom;
     if (_options.Acp is not null)
     {
-      _options.Acp.Changed += OnChanged;
+      _options.Acp.Changed += OnAcp;
     }
 
     try
@@ -789,7 +813,39 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         try
         {
           await signal.Reader.ReadAsync(wait.Token);
-          chunk = "data: {\"type\":\"refresh\"}\n\n";
+          await Task.Delay(SseDebounce, serverToken);
+          signal.Reader.TryRead(out _);
+          var builder = new StringBuilder();
+          lock (gate)
+          {
+            if (roomDirty)
+            {
+              builder.Append("data: {\"type\":\"room\"}\n\n");
+            }
+
+            if (rosterDirty)
+            {
+              builder.Append("data: {\"type\":\"roster\"}\n\n");
+            }
+
+            foreach (var profileId in dirtyAcp)
+            {
+              builder.Append("data: ")
+                .Append(JsonSerializer.Serialize(new { type = "acp", profileId }))
+                .Append("\n\n");
+            }
+
+            roomDirty = false;
+            rosterDirty = false;
+            dirtyAcp.Clear();
+          }
+
+          if (builder.Length == 0)
+          {
+            continue;
+          }
+
+          chunk = builder.ToString();
         }
         catch (OperationCanceledException) when (!serverToken.IsCancellationRequested)
         {
@@ -805,11 +861,11 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     }
     finally
     {
-      _options.Connections.Changed -= OnChanged;
-      _options.RoomChanged.Changed -= OnChanged;
+      _options.Connections.Changed -= OnRoster;
+      _options.RoomChanged.Changed -= OnRoom;
       if (_options.Acp is not null)
       {
-        _options.Acp.Changed -= OnChanged;
+        _options.Acp.Changed -= OnAcp;
       }
     }
   }
@@ -830,6 +886,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     }
 
     var filePath = ResolveInsideRoot(relative.Length == 0 ? "index.html" : relative);
+    var immutable = false;
     if (filePath is null || !File.Exists(filePath))
     {
       // Paths with a file extension are assets; anything else is an SPA route.
@@ -842,10 +899,19 @@ public sealed class LocalWebApiServer : IAsyncDisposable
 
       filePath = fallback;
     }
+    else
+    {
+      // Vite emits content-hashed bundles under /assets/, so they never change in place.
+      immutable = requestPath.StartsWith("/assets/", StringComparison.Ordinal);
+    }
 
     var bytes = await File.ReadAllBytesAsync(filePath, _stop.Token);
     var response = context.Response;
     response.StatusCode = 200;
+    if (immutable)
+    {
+      response.Headers["Cache-Control"] = "public, max-age=31536000, immutable";
+    }
     response.ContentType = MimeTypes.GetValueOrDefault(
       Path.GetExtension(filePath),
       "application/octet-stream");

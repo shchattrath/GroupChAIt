@@ -59,11 +59,21 @@ public partial class App : Application
         _window.Activate();
     }
 
-    private async void OnWindowClosed(object sender, WindowEventArgs args)
+    private void OnWindowClosed(object sender, WindowEventArgs args)
     {
-        if (_localHost is not null)
+        if (_localHost is null)
         {
-            await _localHost.DisposeAsync();
+            return;
+        }
+
+        // Blocks the UI thread so shutdown does not abandon teardown; Task.Run avoids the UI sync context.
+        try
+        {
+            Task.Run(() => _localHost.DisposeAsync().AsTask()).Wait(TimeSpan.FromSeconds(3));
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
         }
     }
 }

@@ -22,7 +22,7 @@ public sealed class AcpSessionException(string message, AcpErrorKind kind = AcpE
 public sealed class AcpSessionManager(
   IProfileRepository profiles,
   CopilotConnectionConfigWriter configWriter,
-  string? copilotPath = null) : IAsyncDisposable
+  string? copilotPath = null) : IAsyncDisposable, IAcpWakeTarget
 {
   public const int MaxPromptBytes = 16 * 1024;
   public const int MaxMessages = 200;
@@ -35,12 +35,14 @@ public sealed class AcpSessionManager(
 
   private readonly object _gate = new();
   private readonly Dictionary<string, AcpSession> _sessions = new(StringComparer.Ordinal);
-  private readonly object _throttleGate = new();
-  private DateTime _lastChange = DateTime.MinValue;
-  private bool _changePending;
+  private readonly ChildProcessJob _job = new();
   private volatile bool _disposed;
 
-  public event EventHandler? Changed;
+  // Raised with the profile id whose session changed.
+  public event Action<string>? Changed;
+
+  // Raised with the profile id after each queued prompt finishes.
+  public event Action<string>? SessionBecameIdle;
 
   public static bool IsValidCwd(string? cwd)
   {
@@ -79,10 +81,11 @@ public sealed class AcpSessionManager(
     var executable = copilotPath ?? ResolveCopilot() ??
       throw new AcpSessionException("The copilot CLI was not found on PATH.");
     var session = new AcpSession(profileId, Path.GetFullPath(cwd));
+    AcpSession? previous;
     lock (_gate)
     {
-      if (_sessions.TryGetValue(profileId, out var existing) &&
-        existing.Status is "starting" or "ready")
+      _sessions.TryGetValue(profileId, out previous);
+      if (previous is not null && previous.Status is "starting" or "ready")
       {
         throw new AcpSessionException("An ACP session is already running for this profile.");
       }
@@ -90,7 +93,13 @@ public sealed class AcpSessionManager(
       _sessions[profileId] = session;
     }
 
-    RaiseChanged();
+    if (previous is not null)
+    {
+      await TerminateAsync(previous).ConfigureAwait(false);
+      previous.Dispose();
+    }
+
+    RaiseChanged(session);
     try
     {
       using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -115,7 +124,7 @@ public sealed class AcpSessionManager(
         session.UpdatedAt = DateTimeOffset.UtcNow;
       }
 
-      RaiseChanged();
+      RaiseChanged(session);
       throw new AcpSessionException(session.Error!);
     }
 
@@ -126,11 +135,69 @@ public sealed class AcpSessionManager(
     }
 
     session.PromptLoop = Task.Run(() => RunPromptsAsync(session));
-    session.Prompts.Writer.TryWrite(
+    session.Prompts.Writer.TryWrite(new QueuedPrompt(
       $"Call the groupchait MCP tool with input '/join' and cwd '{session.Cwd}', " +
-      "then follow the returned personality instructions. Do not spawn subagents.");
-    RaiseChanged();
+      "then follow the returned personality instructions. Do not spawn subagents.",
+      false));
+    RaiseChanged(session);
     return BuildSnapshot(session);
+  }
+
+  public IReadOnlyList<string> ListReadyProfileIds()
+  {
+    AcpSession[] all;
+    lock (_gate)
+    {
+      all = [.. _sessions.Values];
+    }
+
+    return [.. all
+      .Where(session =>
+      {
+        lock (session)
+        {
+          return session.Status == "ready";
+        }
+      })
+      .Select(session => session.ProfileId)];
+  }
+
+  public bool IsSessionWorking(string profileId)
+  {
+    var session = Find(profileId);
+    if (session is null)
+    {
+      return false;
+    }
+
+    lock (session)
+    {
+      return session.IsWorking;
+    }
+  }
+
+  // Queues at most one body-less wake prompt per session; returns false if not ready or one is already queued.
+  public bool TryEnqueueWake(string profileId, string prompt)
+  {
+    var session = Find(profileId);
+    if (session is null)
+    {
+      return false;
+    }
+
+    lock (session)
+    {
+      if (session.Status != "ready" || session.Client is null || session.SessionId is null ||
+        session.PendingWake || !session.Prompts.Writer.TryWrite(new QueuedPrompt(prompt, true)))
+      {
+        return false;
+      }
+
+      session.PendingWake = true;
+    }
+
+    RaiseChanged(session);
+    return true;
   }
 
   public Task<AcpSessionSnapshot> SendPromptAsync(string profileId, string text)
@@ -146,13 +213,13 @@ public sealed class AcpSessionManager(
     }
 
     var session = RequireRunning(profileId);
-    if (!session.Prompts.Writer.TryWrite(text))
+    if (!session.Prompts.Writer.TryWrite(new QueuedPrompt(text, false)))
     {
       throw new AcpSessionException("Too many prompts are queued for this session.");
     }
 
     AddMessage(session, "user", text);
-    RaiseChanged();
+    RaiseChanged(session);
     return Task.FromResult(BuildSnapshot(session));
   }
 
@@ -182,7 +249,7 @@ public sealed class AcpSessionManager(
     }
 
     pending.Completion.TrySetResult(optionId);
-    RaiseChanged();
+    RaiseChanged(session);
     return Task.FromResult(BuildSnapshot(session));
   }
 
@@ -198,7 +265,7 @@ public sealed class AcpSessionManager(
     {
     }
 
-    RaiseChanged();
+    RaiseChanged(session);
     return BuildSnapshot(session);
   }
 
@@ -211,13 +278,14 @@ public sealed class AcpSessionManager(
     }
 
     await TerminateAsync(session).ConfigureAwait(false);
+    session.Dispose();
     lock (session)
     {
       session.Status = "stopped";
       session.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
-    RaiseChanged();
+    RaiseChanged(session);
     return BuildSnapshot(session);
   }
 
@@ -268,6 +336,12 @@ public sealed class AcpSessionManager(
     }
 
     await Task.WhenAll(all.Select(TerminateAsync)).ConfigureAwait(false);
+    foreach (var session in all)
+    {
+      session.Dispose();
+    }
+
+    _job.Dispose();
   }
 
   private async Task LaunchAsync(
@@ -312,6 +386,7 @@ public sealed class AcpSessionManager(
     }
 
     session.Process = process;
+    _job.TryAssign(process);
     process.ErrorDataReceived += (_, args) =>
     {
       if (args.Data is null)
@@ -346,21 +421,21 @@ public sealed class AcpSessionManager(
 
   private async Task RunPromptsAsync(AcpSession session)
   {
-    var ct = session.Stop.Token;
     try
     {
-      await foreach (var text in session.Prompts.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+      var ct = session.Stop.Token;
+      await foreach (var prompt in session.Prompts.Reader.ReadAllAsync(ct).ConfigureAwait(false))
       {
         lock (session)
         {
           session.PromptActive = true;
-          session.CurrentAssistantId = null;
+          EndStream(session);
         }
 
-        RaiseChanged();
+        RaiseChanged(session);
         try
         {
-          await session.Client!.PromptAsync(session.SessionId!, text, ct).ConfigureAwait(false);
+          await session.Client!.PromptAsync(session.SessionId!, prompt.Text, ct).ConfigureAwait(false);
         }
         catch (AcpRpcException error)
         {
@@ -372,11 +447,13 @@ public sealed class AcpSessionManager(
           {
             session.PromptActive = false;
             session.EventWorking = false;
-            session.CurrentAssistantId = null;
+            session.PendingWake &= !prompt.IsWake;
+            EndStream(session);
             session.UpdatedAt = DateTimeOffset.UtcNow;
           }
 
-          RaiseChanged();
+          RaiseChanged(session);
+          RaiseIdle(session);
         }
       }
     }
@@ -390,33 +467,51 @@ public sealed class AcpSessionManager(
   {
     lock (session)
     {
-      var index = session.CurrentAssistantId is null
-        ? -1
-        : session.Messages.FindIndex(message => message.Id == session.CurrentAssistantId);
-      if (index >= 0)
+      if (session.StreamIndex < 0)
       {
-        var current = session.Messages[index];
-        if (current.Text.Length < MaxMessageChars)
-        {
-          session.Messages[index] = current with { Text = current.Text + text };
-        }
+        session.StreamText.Clear();
+        session.StreamText.Append(text, 0, Math.Min(text.Length, MaxMessageChars));
+        AppendMessage(session, "assistant", "");
+        session.StreamIndex = session.Messages.Count - 1;
       }
-      else
+      else if (session.StreamText.Length < MaxMessageChars)
       {
-        session.CurrentAssistantId = AppendMessage(session, "assistant", text);
+        session.StreamText.Append(
+          text,
+          0,
+          Math.Min(text.Length, MaxMessageChars - session.StreamText.Length));
       }
 
+      session.StreamDirty = true;
       session.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
-    RaiseThrottled();
+    RaiseThrottled(session);
+  }
+
+  // Materializes the streaming StringBuilder into its message; called once per snapshot, not per chunk.
+  private static void FlushStream(AcpSession session)
+  {
+    if (session.StreamIndex >= 0 && session.StreamDirty)
+    {
+      session.Messages[session.StreamIndex] =
+        session.Messages[session.StreamIndex] with { Text = session.StreamText.ToString() };
+      session.StreamDirty = false;
+    }
+  }
+
+  private static void EndStream(AcpSession session)
+  {
+    FlushStream(session);
+    session.StreamIndex = -1;
+    session.StreamText.Clear();
   }
 
   private void OnTool(AcpSession session, AcpToolCallUpdate tool)
   {
     lock (session)
     {
-      session.CurrentAssistantId = null;
+      EndStream(session);
       var previous = session.Tools.GetValueOrDefault(tool.ToolCallId);
       var title = tool.Title ?? previous.Title ?? "Tool call";
       var text = string.IsNullOrEmpty(tool.Status) ? title : $"{title} [{tool.Status}]";
@@ -436,7 +531,7 @@ public sealed class AcpSessionManager(
       session.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
-    RaiseThrottled();
+    RaiseThrottled(session);
   }
 
   private void OnSessionEvent(AcpSession session, string type)
@@ -459,7 +554,7 @@ public sealed class AcpSessionManager(
       session.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
-    RaiseChanged();
+    RaiseChanged(session);
   }
 
   private async Task<string?> OnPermissionAsync(
@@ -482,7 +577,7 @@ public sealed class AcpSessionManager(
       session.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
-    RaiseChanged();
+    RaiseChanged(session);
     using var registration = ct.Register(() => pending.Completion.TrySetResult(null));
     try
     {
@@ -495,7 +590,7 @@ public sealed class AcpSessionManager(
         session.Permissions.Remove(request.RequestId);
       }
 
-      RaiseChanged();
+      RaiseChanged(session);
     }
   }
 
@@ -520,8 +615,8 @@ public sealed class AcpSessionManager(
 
     CancelPermissions(session);
     session.Prompts.Writer.TryComplete();
-    session.Stop.Cancel();
-    RaiseChanged();
+    session.CancelStop();
+    RaiseChanged(session);
   }
 
   private static void CancelPermissions(AcpSession session)
@@ -542,13 +637,7 @@ public sealed class AcpSessionManager(
   private static async Task TerminateAsync(AcpSession session)
   {
     session.Prompts.Writer.TryComplete();
-    try
-    {
-      session.Stop.Cancel();
-    }
-    catch (ObjectDisposedException)
-    {
-    }
+    session.CancelStop();
 
     CancelPermissions(session);
     lock (session)
@@ -657,7 +746,7 @@ public sealed class AcpSessionManager(
   {
     lock (session)
     {
-      session.CurrentAssistantId = null;
+      EndStream(session);
       AppendMessage(session, role, text);
       session.UpdatedAt = DateTimeOffset.UtcNow;
     }
@@ -667,6 +756,7 @@ public sealed class AcpSessionManager(
   {
     lock (session)
     {
+      FlushStream(session);
       return new AcpSessionSnapshot(
         session.ProfileId,
         session.Status,
@@ -696,41 +786,58 @@ public sealed class AcpSessionManager(
       DateTimeOffset.UtcNow);
   }
 
-  private void RaiseChanged()
+  private void RaiseChanged(AcpSession session)
   {
     if (_disposed)
     {
       return;
     }
 
-    lock (_throttleGate)
+    lock (session.ThrottleGate)
     {
-      _lastChange = DateTime.UtcNow;
+      session.LastChange = DateTime.UtcNow;
     }
 
-    Changed?.Invoke(this, EventArgs.Empty);
+    Changed?.Invoke(session.ProfileId);
+  }
+
+  private void RaiseIdle(AcpSession session)
+  {
+    if (_disposed)
+    {
+      return;
+    }
+
+    try
+    {
+      SessionBecameIdle?.Invoke(session.ProfileId);
+    }
+    catch (Exception error) when (error is not OutOfMemoryException)
+    {
+      Console.Error.WriteLine(error);
+    }
   }
 
   // Coalesces streaming bursts to one event per throttle window (trailing edge included).
-  private void RaiseThrottled()
+  private void RaiseThrottled(AcpSession session)
   {
     TimeSpan wait;
-    lock (_throttleGate)
+    lock (session.ThrottleGate)
     {
-      if (_changePending)
+      if (session.ChangePending)
       {
         return;
       }
 
-      wait = ChangeThrottle - (DateTime.UtcNow - _lastChange);
+      wait = ChangeThrottle - (DateTime.UtcNow - session.LastChange);
       if (wait <= TimeSpan.Zero)
       {
-        _lastChange = DateTime.UtcNow;
+        session.LastChange = DateTime.UtcNow;
         wait = TimeSpan.Zero;
       }
       else
       {
-        _changePending = true;
+        session.ChangePending = true;
       }
     }
 
@@ -738,7 +845,7 @@ public sealed class AcpSessionManager(
     {
       if (!_disposed)
       {
-        Changed?.Invoke(this, EventArgs.Empty);
+        Changed?.Invoke(session.ProfileId);
       }
 
       return;
@@ -747,12 +854,12 @@ public sealed class AcpSessionManager(
     _ = Task.Delay(wait).ContinueWith(
       _ =>
       {
-        lock (_throttleGate)
+        lock (session.ThrottleGate)
         {
-          _changePending = false;
+          session.ChangePending = false;
         }
 
-        RaiseChanged();
+        RaiseChanged(session);
       },
       TaskScheduler.Default);
   }
@@ -801,18 +908,42 @@ public sealed class AcpSessionManager(
     public List<AcpChatMessage> Messages { get; } = [];
     public Dictionary<string, PendingPermission> Permissions { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, (string MessageId, string Title)> Tools { get; } = new(StringComparer.Ordinal);
-    public string? CurrentAssistantId { get; set; }
+    public int StreamIndex { get; set; } = -1;
+    public StringBuilder StreamText { get; } = new();
+    public bool StreamDirty { get; set; }
+    public bool PendingWake { get; set; }
+    public object ThrottleGate { get; } = new();
+    public DateTime LastChange { get; set; } = DateTime.MinValue;
+    public bool ChangePending { get; set; }
     public StringBuilder StderrTail { get; } = new();
     public Process? Process { get; set; }
     public AcpClient? Client { get; set; }
     public Task? PromptLoop { get; set; }
     public CancellationTokenSource Stop { get; } = new();
 
-    public Channel<string> Prompts { get; } = Channel.CreateBounded<string>(
+    public Channel<QueuedPrompt> Prompts { get; } = Channel.CreateBounded<QueuedPrompt>(
       new BoundedChannelOptions(MaxQueuedPrompts)
       {
         SingleReader = true,
         FullMode = BoundedChannelFullMode.Wait
       });
+
+    public void CancelStop()
+    {
+      try
+      {
+        Stop.Cancel();
+      }
+      catch (ObjectDisposedException)
+      {
+      }
+    }
+
+    public void Dispose()
+    {
+      Stop.Dispose();
+    }
   }
+
+  private readonly record struct QueuedPrompt(string Text, bool IsWake);
 }

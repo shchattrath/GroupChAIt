@@ -161,10 +161,21 @@ public sealed class AcpClient(TextReader reader, TextWriter writer) : IAsyncDisp
     {
     }
 
-    if (_readLoop is not null)
+    if (_readLoop is null)
     {
-      await Task.WhenAny(_readLoop, Task.Delay(ShutdownWait)).ConfigureAwait(false);
+      ReleaseResources();
+      return;
     }
+
+    // The loop and in-flight request handlers still use these until the stream ends.
+    _ = _readLoop.ContinueWith(_ => ReleaseResources(), TaskScheduler.Default);
+    await Task.WhenAny(_readLoop, Task.Delay(ShutdownWait)).ConfigureAwait(false);
+  }
+
+  private void ReleaseResources()
+  {
+    _stop.Dispose();
+    _writeGate.Dispose();
   }
 
   private async Task<JsonElement> SendRequestAsync(

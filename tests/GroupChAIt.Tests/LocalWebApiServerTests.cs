@@ -256,7 +256,7 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   }
 
   [Fact]
-  public async Task StreamEmitsRefreshWhenRoomChanges()
+  public async Task StreamEmitsTypedRoomEventWhenRoomChanges()
   {
     using var response = await _http.GetAsync("/api/stream", HttpCompletionOption.ResponseHeadersRead);
     Assert.Equal("text/event-stream", response.Content.Headers.ContentType!.MediaType);
@@ -271,7 +271,49 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
       line = await reader.ReadLineAsync(timeout.Token);
     }
     while (line is not null && !line.StartsWith("data:", StringComparison.Ordinal));
-    Assert.Equal("data: {\"type\":\"refresh\"}", line);
+    Assert.Equal("data: {\"type\":\"room\"}", line);
+  }
+
+  [Fact]
+  public async Task StreamEmitsTypedRosterEvent()
+  {
+    using var response = await _http.GetAsync("/api/stream", HttpCompletionOption.ResponseHeadersRead);
+    using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+    await reader.ReadLineAsync(timeout.Token);
+    await JoinAsync("Ada");
+    string? line;
+    do
+    {
+      line = await reader.ReadLineAsync(timeout.Token);
+    }
+    while (line is not null && !line.StartsWith("data:", StringComparison.Ordinal));
+    Assert.Equal("data: {\"type\":\"roster\"}", line);
+  }
+
+  [Fact]
+  public async Task AssetsAreImmutableButSpaRoutesAreNot()
+  {
+    var asset = await _http.GetAsync("/assets/app.js");
+    var cache = asset.Headers.CacheControl!;
+    Assert.True(cache.Public);
+    Assert.Equal(TimeSpan.FromDays(365), cache.MaxAge);
+    Assert.Contains("immutable", asset.Headers.GetValues("Cache-Control").Single());
+
+    Assert.False((await _http.GetAsync("/rooms/42")).Headers.Contains("Cache-Control"));
+    Assert.False((await _http.GetAsync("/assets/missing")).Headers.Contains("Cache-Control"));
+  }
+
+  [Fact]
+  public async Task UnknownHandleDoesNotBroadcast()
+  {
+    await JoinAsync("Ada");
+
+    var unknown = await PostJsonAsync("/api/room/send", new { body = "hi @Nobody" });
+    Assert.Equal(0, unknown.GetProperty("targetProfileIds").GetArrayLength());
+    Assert.False(unknown.GetProperty("isBroadcast").GetBoolean());
+    Assert.False(ReadSignal().GetProperty("isBroadcast").GetBoolean());
   }
 
   private async Task<string> JoinAsync(string name)

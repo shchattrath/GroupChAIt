@@ -7,6 +7,7 @@ using GroupChAIt.Core.Acp;
 using GroupChAIt.Core.Connections;
 using GroupChAIt.Core.Profiles;
 using GroupChAIt.Core.Rooms;
+using GroupChAIt.Core.Transport;
 using GroupChAIt.Core.Web;
 
 namespace GroupChAIt.Tests;
@@ -304,7 +305,7 @@ public sealed class AcpWebApiTests : IAsyncLifetime
     Assert.Equal(HttpStatusCode.BadRequest, (await _http.GetAsync("/api/acp/not-an-id")).StatusCode);
     Assert.Equal(
       HttpStatusCode.NotFound,
-      (await _http.GetAsync($"/api/acp/{Guid.NewGuid():N}")).StatusCode);
+      (await _http.PostAsync($"/api/acp/{Guid.NewGuid():N}/stop", null)).StatusCode);
 
     var badCwd = await _http.PostAsJsonAsync(
       $"/api/acp/{_profileId}/start",
@@ -339,5 +340,240 @@ public sealed class AcpWebApiTests : IAsyncLifetime
     Assert.Equal(
       "stopped",
       (await stop.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+  }
+}
+
+public sealed class ChildProcessJobTests
+{
+  [Fact]
+  public async Task DisposingJobKillsAssignedProcess()
+  {
+    if (!OperatingSystem.IsWindows())
+    {
+      return;
+    }
+
+    using var process = System.Diagnostics.Process.Start(
+      new System.Diagnostics.ProcessStartInfo("ping", "-n 30 127.0.0.1")
+      {
+        CreateNoWindow = true,
+        UseShellExecute = false,
+        RedirectStandardOutput = true
+      })!;
+    var job = new ChildProcessJob();
+    Assert.True(job.IsActive);
+    Assert.True(job.TryAssign(process));
+    Assert.False(process.HasExited);
+
+    job.Dispose();
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    await process.WaitForExitAsync(timeout.Token);
+    Assert.True(process.HasExited);
+  }
+}
+
+public sealed class RoomWakeCoordinatorTests : IDisposable
+{
+  private readonly string _root = Path.Combine(
+    Path.GetTempPath(),
+    "groupchait-wake-" + Guid.NewGuid().ToString("N"));
+  private readonly RoomSignalWriter _signals;
+  private readonly ProfileConnectionRegistry _connections = new();
+  private readonly FakeWakeTarget _acp = new();
+  private RoomWakeCoordinator? _coordinator;
+  private long _seq;
+
+  public RoomWakeCoordinatorTests()
+  {
+    _signals = new RoomSignalWriter(_root);
+  }
+
+  public void Dispose()
+  {
+    _coordinator?.Dispose();
+    try
+    {
+      Directory.Delete(_root, true);
+    }
+    catch (IOException)
+    {
+    }
+  }
+
+  [Fact]
+  public void DirectMentionWakesImmediatelyWithoutJitter()
+  {
+    Start(() => TimeSpan.FromMinutes(1));
+    Ready("a");
+
+    Send(["a"], broadcast: false);
+
+    Assert.Equal(["a"], _acp.Wakes);
+  }
+
+  [Fact]
+  public void BusyAgentSkipsBroadcastButAnswersDirectMention()
+  {
+    Start(() => TimeSpan.Zero);
+    Ready("a", status: "Busy: editing");
+
+    Send([], broadcast: true);
+    Assert.Empty(_acp.Wakes);
+
+    Send(["a"], broadcast: false);
+    Assert.Equal(["a"], _acp.Wakes);
+  }
+
+  [Fact]
+  public void PausedRoomOrProfileSuppressesWakeUntilResumed()
+  {
+    Start(() => TimeSpan.Zero);
+    Ready("a");
+
+    _signals.UpdatePauseState(true);
+    Send(["a"], broadcast: false);
+    _signals.UpdatePauseState(false, ["a"]);
+    Assert.Empty(_acp.Wakes);
+
+    _signals.UpdatePauseState(false);
+    Assert.Equal(["a"], _acp.Wakes);
+  }
+
+  [Fact]
+  public async Task BroadcastWaitsForJitterThenWakes()
+  {
+    var jitterCalls = 0;
+    Start(() =>
+    {
+      Interlocked.Increment(ref jitterCalls);
+      return TimeSpan.FromMilliseconds(200);
+    });
+    Ready("a");
+
+    Send([], broadcast: true);
+    Assert.Empty(_acp.Wakes);
+    Assert.Equal(1, jitterCalls);
+
+    var deadline = DateTime.UtcNow.AddSeconds(5);
+    while (_acp.Wakes.Count == 0 && DateTime.UtcNow < deadline)
+    {
+      await Task.Delay(20);
+    }
+
+    Assert.Equal(["a"], _acp.Wakes);
+  }
+
+  [Fact]
+  public async Task BroadcastIsDroppedWhenAgentBecomesBusyDuringJitter()
+  {
+    Start(() => TimeSpan.FromMilliseconds(150));
+    Ready("a");
+
+    Send([], broadcast: true);
+    _acp.Working.Add("a");
+    await Task.Delay(500);
+
+    Assert.Empty(_acp.Wakes);
+
+    _acp.Working.Clear();
+    _acp.RaiseIdle("a");
+    var deadline = DateTime.UtcNow.AddSeconds(5);
+    while (_acp.Wakes.Count == 0 && DateTime.UtcNow < deadline)
+    {
+      await Task.Delay(20);
+    }
+
+    Assert.Equal(["a"], _acp.Wakes);
+  }
+
+  [Fact]
+  public void PerProfileTargetedSeqSurvivesLaterMessageToSomeoneElse()
+  {
+    Start(() => TimeSpan.Zero);
+    Ready("a");
+    Ready("b");
+    _acp.Accept = id => id != "a";
+
+    Send(["a"], broadcast: false);
+    Send(["b"], broadcast: false);
+    Assert.Equal(["b"], _acp.Wakes);
+
+    _acp.Accept = _ => true;
+    _acp.RaiseIdle("a");
+    Assert.Equal(["b", "a"], _acp.Wakes);
+
+    _acp.RaiseIdle("a");
+    Assert.Equal(["b", "a"], _acp.Wakes);
+  }
+
+  private void Start(Func<TimeSpan> jitter)
+  {
+    _coordinator = new RoomWakeCoordinator(_signals, _connections, _acp, jitter);
+  }
+
+  private void Ready(string profileId, string status = "ready")
+  {
+    var now = DateTimeOffset.UtcNow;
+    var info = new PipeConnectionInfo(Guid.NewGuid().ToString("N"), "copilot-cli", "1", null);
+    Assert.True(_connections.TryReserve(
+      new AgentProfile(profileId, profileId, "#123456", "p", now, now),
+      info));
+    Assert.True(_connections.TryJoin(info, @"C:\work", status, 0));
+    _acp.Ready.Add(profileId);
+  }
+
+  private void Send(string[] targets, bool broadcast)
+  {
+    _signals.Write(new RoomSignal(
+      ++_seq,
+      null,
+      RoomEventKinds.Message,
+      targets,
+      DateTimeOffset.UtcNow,
+      IsBroadcast: broadcast));
+  }
+
+  private sealed class FakeWakeTarget : IAcpWakeTarget
+  {
+    private readonly object _gate = new();
+    private readonly List<string> _wakes = [];
+
+    public event Action<string>? SessionBecameIdle;
+
+    public List<string> Ready { get; } = [];
+    public HashSet<string> Working { get; } = [];
+    public Func<string, bool> Accept { get; set; } = _ => true;
+
+    public List<string> Wakes
+    {
+      get
+      {
+        lock (_gate)
+        {
+          return [.. _wakes];
+        }
+      }
+    }
+
+    public IReadOnlyList<string> ListReadyProfileIds() => [.. Ready];
+
+    public bool IsSessionWorking(string profileId) => Working.Contains(profileId);
+
+    public bool TryEnqueueWake(string profileId, string prompt)
+    {
+      if (!Accept(profileId))
+      {
+        return false;
+      }
+
+      lock (_gate)
+      {
+        _wakes.Add(profileId);
+      }
+
+      return true;
+    }
+
+    public void RaiseIdle(string profileId) => SessionBecameIdle?.Invoke(profileId);
   }
 }

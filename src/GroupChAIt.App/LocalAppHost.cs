@@ -20,6 +20,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
   private Task? _runTask;
   private LocalWebApiServer? _webServer;
   private AcpSessionManager? _acp;
+  private RoomWakeCoordinator? _wake;
 
   public ProfileConnectionRegistry Connections { get; } = new();
   public RoomEventNotifier RoomChanged { get; } = new();
@@ -79,6 +80,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
 
     var configWriter = new CopilotConnectionConfigWriter(GroupChAItPaths.ConfigDirectory);
     _acp = new AcpSessionManager(_profiles, configWriter);
+    _wake = new RoomWakeCoordinator(_signals, Connections, _acp);
     _webServer = new LocalWebApiServer(new LocalWebApiOptions(
       Path.Combine(AppContext.BaseDirectory, "wwwroot"),
       _profiles,
@@ -101,6 +103,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
   {
     _stop.Cancel();
     IsReady = false;
+    _wake?.Dispose();
 
     if (_acp is not null)
     {
