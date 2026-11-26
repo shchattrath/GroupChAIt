@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using GroupChAIt.Core.Acp;
 using GroupChAIt.Core.Connections;
 using GroupChAIt.Core.Profiles;
 using GroupChAIt.Core.Rooms;
@@ -25,7 +26,8 @@ public sealed record LocalWebApiOptions(
   string DoorbellPath,
   bool HostReady = true,
   string? HostError = null,
-  Func<string, Task>? OpenFolder = null);
+  Func<string, Task>? OpenFolder = null,
+  AcpSessionManager? Acp = null);
 
 // Loopback-only HTTP + SSE API and static file host for the WebView2 UI.
 public sealed class LocalWebApiServer : IAsyncDisposable
@@ -179,6 +181,13 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     catch (ProfileConflictException error)
     {
       await TryWriteErrorAsync(response, 409, error.Message);
+    }
+    catch (AcpSessionException error)
+    {
+      await TryWriteErrorAsync(
+        response,
+        error.Kind == AcpErrorKind.NotFound ? 404 : 409,
+        error.Message);
     }
     catch (Exception error) when (
       error is HttpListenerException or ObjectDisposedException or OperationCanceledException)
@@ -413,8 +422,93 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         return;
       }
 
+      case ["acp", _] when method == "GET":
+      case ["acp", _, "start"] when method == "POST":
+      case ["acp", _, "prompt"] when method == "POST":
+      case ["acp", _, "permission"] when method == "POST":
+      case ["acp", _, "cancel"] when method == "POST":
+      case ["acp", _, "stop"] when method == "POST":
+        await HandleAcpAsync(request, response, segments[1], segments.Length > 2 ? segments[2] : "", ct);
+        return;
+
       default:
         await WriteJsonAsync(response, 404, new { error = "Not found." });
+        return;
+    }
+  }
+
+  private async Task HandleAcpAsync(
+    HttpListenerRequest request,
+    HttpListenerResponse response,
+    string profileId,
+    string action,
+    CancellationToken ct)
+  {
+    var acp = _options.Acp;
+    if (acp is null)
+    {
+      await WriteJsonAsync(response, 404, new { error = "ACP sessions are not enabled." });
+      return;
+    }
+
+    _ = _options.ConfigWriter.GetPath(profileId);
+    if (await FindProfileAsync(profileId, ct) is null)
+    {
+      await WriteJsonAsync(response, 404, new { error = "Profile not found." });
+      return;
+    }
+
+    switch (action)
+    {
+      case "":
+        await WriteJsonAsync(response, 200, acp.GetSnapshot(profileId));
+        return;
+
+      case "start":
+      {
+        var body = await ReadBodyAsync<AcpStartBody>(request, ct);
+        if (!AcpSessionManager.IsValidCwd(body.Cwd))
+        {
+          await WriteJsonAsync(response, 400, new { error = "cwd must be an existing local directory." });
+          return;
+        }
+
+        await WriteJsonAsync(
+          response,
+          200,
+          await acp.StartAsync(profileId, body.Cwd!, body.AllowGroupChaitTool == true, ct));
+        return;
+      }
+
+      case "prompt":
+      {
+        var body = await ReadBodyAsync<AcpPromptBody>(request, ct);
+        await WriteJsonAsync(response, 202, await acp.SendPromptAsync(profileId, body.Text ?? ""));
+        return;
+      }
+
+      case "permission":
+      {
+        var body = await ReadBodyAsync<AcpPermissionBody>(request, ct);
+        if (string.IsNullOrWhiteSpace(body.RequestId))
+        {
+          await WriteJsonAsync(response, 400, new { error = "requestId is required." });
+          return;
+        }
+
+        await WriteJsonAsync(
+          response,
+          200,
+          await acp.ResolvePermissionAsync(profileId, body.RequestId, body.OptionId));
+        return;
+      }
+
+      case "cancel":
+        await WriteJsonAsync(response, 200, await acp.CancelTurnAsync(profileId));
+        return;
+
+      default:
+        await WriteJsonAsync(response, 200, await acp.StopAsync(profileId));
         return;
     }
   }
@@ -456,7 +550,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         joinedAt = item.JoinedAt
       }).ToArray(),
       events,
-      notes
+      notes,
+      acpSessions = _options.Acp?.ListSummaries() ?? []
     };
   }
 
@@ -677,6 +772,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     void OnChanged(object? sender, EventArgs args) => signal.Writer.TryWrite(true);
     _options.Connections.Changed += OnChanged;
     _options.RoomChanged.Changed += OnChanged;
+    if (_options.Acp is not null)
+    {
+      _options.Acp.Changed += OnChanged;
+    }
 
     try
     {
@@ -708,6 +807,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     {
       _options.Connections.Changed -= OnChanged;
       _options.RoomChanged.Changed -= OnChanged;
+      if (_options.Acp is not null)
+      {
+        _options.Acp.Changed -= OnChanged;
+      }
     }
   }
 
@@ -951,6 +1054,23 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   {
     public bool? RoomPaused { get; set; }
     public List<string>? PausedProfileIds { get; set; }
+  }
+
+  private sealed class AcpStartBody
+  {
+    public string? Cwd { get; set; }
+    public bool? AllowGroupChaitTool { get; set; }
+  }
+
+  private sealed class AcpPromptBody
+  {
+    public string? Text { get; set; }
+  }
+
+  private sealed class AcpPermissionBody
+  {
+    public string? RequestId { get; set; }
+    public string? OptionId { get; set; }
   }
 
   private sealed class OpenBody

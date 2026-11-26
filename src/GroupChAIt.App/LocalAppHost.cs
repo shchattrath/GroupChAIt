@@ -1,3 +1,4 @@
+using GroupChAIt.Core.Acp;
 using GroupChAIt.Core.Connections;
 using GroupChAIt.Core.Profiles;
 using GroupChAIt.Core.Rooms;
@@ -18,6 +19,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
   private FileStream? _singleHostLock;
   private Task? _runTask;
   private LocalWebApiServer? _webServer;
+  private AcpSessionManager? _acp;
 
   public ProfileConnectionRegistry Connections { get; } = new();
   public RoomEventNotifier RoomChanged { get; } = new();
@@ -75,6 +77,8 @@ internal sealed class LocalAppHost : IAsyncDisposable
       () => host.RunAsync(_stop.Token),
       CancellationToken.None);
 
+    var configWriter = new CopilotConnectionConfigWriter(GroupChAItPaths.ConfigDirectory);
+    _acp = new AcpSessionManager(_profiles, configWriter);
     _webServer = new LocalWebApiServer(new LocalWebApiOptions(
       Path.Combine(AppContext.BaseDirectory, "wwwroot"),
       _profiles,
@@ -82,11 +86,12 @@ internal sealed class LocalAppHost : IAsyncDisposable
       Connections,
       RoomChanged,
       _signals,
-      new CopilotConnectionConfigWriter(GroupChAItPaths.ConfigDirectory),
+      configWriter,
       GroupChAItPaths.McpBridgePath,
       pipeName,
       GroupChAItPaths.DatabasePath,
-      CopilotDoorbellExtensionInstaller.GetExtensionPath()));
+      CopilotDoorbellExtensionInstaller.GetExtensionPath(),
+      Acp: _acp));
     _webServer.Start();
     WebUiUrl = _webServer.BaseUrl;
     IsReady = true;
@@ -96,6 +101,11 @@ internal sealed class LocalAppHost : IAsyncDisposable
   {
     _stop.Cancel();
     IsReady = false;
+
+    if (_acp is not null)
+    {
+      await _acp.DisposeAsync();
+    }
 
     if (_webServer is not null)
     {
