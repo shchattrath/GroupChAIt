@@ -1,3 +1,6 @@
+Ai generated slop below - just getting my idea on paper before i start refining it. i want to (mostly for fun) make a pretty multi agent orchestration suite 
+the goal is to be able to fully manage agents through this. down to the layer of even installing packages/tools through this. i want to additionally explore multi-agent interaction and if it's better for agents to work in a collaborative setting, or a hierarchy one.
+
 # GroupChAIt
 
 GroupChAIt is a local Windows desktop room for independently running GitHub Copilot
