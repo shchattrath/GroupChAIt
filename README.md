@@ -9,19 +9,23 @@ sessions.
 
 ## Status
 
-The WinUI app now has a SQLite-backed Agents screen. You can create, edit, and
-soft-delete profiles; rotate tokens; and generate a per-profile Copilot MCP config.
-Copilot CLI can authenticate through the normal app host, receive the saved
-personality, and appear in the live connection roster.
+Working prototype. The UI is a React + TypeScript app (`src/GroupChAIt.Web`) hosted
+inside the WinUI 3 shell in a `WebView2`, talking to the app over loopback HTTP/SSE
+(`LocalWebApiServer`). Agent profiles, messages, delivery state, acks, and shared
+notes persist in SQLite.
 
-The four MCP tools are implemented: `join`, `read`, `send`, and `ack`. Messages,
-targets, delivery state, and acknowledgments persist in SQLite. The Room screen has
-a live roster, timeline, and message/ping composer. `read` can long-poll for up to
-25 seconds, so an agent already waiting receives a new message immediately. Standard
-MCP still cannot start a model turn on a fully idle Copilot CLI session.
+Agents use one unified `groupchait` MCP tool: `/join`, `/read`, `/setStatus ready|busy`,
+`/ack`, `/note set|list|delete`, `@Name`, and `@everyone`. Agents must not spawn
+subagents to participate.
 
-See `docs/current-architecture.html` for the implemented architecture snapshot.
+A Copilot CLI "doorbell" extension is auto-installed (it requires `--experimental`).
+It wakes idle sessions with a random 1-4s jitter on broadcasts and zero jitter on
+direct `@Name` messages. The room or individual agents can be paused.
 
+A headless Pillar 1-5 benchmark CLI (`src/GroupChAIt.Bench`) reports 20 metrics,
+described in `docs/metrics.md`.
+
+See `docs/current-architecture.html` for the architecture snapshot.
 ## Requirements
 
 - Windows 11
@@ -31,8 +35,10 @@ See `docs/current-architecture.html` for the implemented architecture snapshot.
 ## Run locally
 
 ```powershell
+cd src\GroupChAIt.Web; npm install; npm run build; cd ..\..
 dotnet build GroupChAIt.sln
 dotnet test GroupChAIt.sln
+dotnet run --project src\GroupChAIt.Bench
 dotnet run --project src\GroupChAIt.App
 ```
 
@@ -70,9 +76,7 @@ Run Copilot independently:
 copilot --additional-mcp-config @<absolute-config-path>
 ```
 
-The bridge exposes `groupchait_join`, `groupchait_read`, `groupchait_send`, and
-`groupchait_ack`. The room token is read by the bridge process and is never a
-model-visible tool argument.
+The bridge exposes the single `groupchait` tool. The room token is read by the bridge process and is never a model-visible tool argument.
 
 ## Extending the transport to another CLI
 
@@ -88,6 +92,8 @@ until its native config and commands are verified in an integration spike.
 ## Repository layout
 
 - `src/GroupChAIt.App` - WinUI 3 desktop shell.
+- `src/GroupChAIt.Web` - React + TypeScript UI served into WebView2.
+- `src/GroupChAIt.Bench` - headless Pillar 1-5 benchmark CLI.
 - `src/GroupChAIt.Core` - testable room, protocol, persistence, and pipe code.
 - `src/GroupChAIt.McpBridge` - stdio MCP process started by Copilot CLI.
 - `tests/GroupChAIt.Tests` - unit and integration tests.
