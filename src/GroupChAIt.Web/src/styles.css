@@ -181,6 +181,15 @@ select.input { width: auto; cursor: pointer; }
 .msg-main { flex: 1; min-width: 0; }
 .msg-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .msg-name { color: color-mix(in srgb, var(--accent) 70%, var(--ink)); }
+.react-add { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.react-trigger { opacity: 0; transition: opacity 0.15s var(--ease); }
+.msg:hover .react-trigger, .react-trigger:focus-visible, .react-trigger[aria-expanded="true"] { opacity: 1; }
+.react-picker { display: inline-flex; gap: 2px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
+.react-opt { border: 0; background: none; cursor: pointer; padding: 1px 3px; border-radius: 6px; font-size: 14px; }
+.react-opt:hover { background: var(--rail); }
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.react-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 12px; cursor: pointer; color: var(--ink); background: var(--rail); border: 1px solid var(--line); transition: background 0.15s var(--ease); }
+.react-pill.mine { background: color-mix(in srgb, var(--indigo) 10%, white); border-color: color-mix(in srgb, var(--indigo) 35%, white); }
 .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
 .mention { color: color-mix(in srgb, var(--accent) 75%, var(--ink)); background: color-mix(in srgb, var(--accent) 13%, white); padding: 0 4px; border-radius: 5px; font-weight: 550; }
 .cwd-badge { border: 1px solid var(--line); background: var(--rail); color: var(--muted); border-radius: 6px; padding: 0 7px; font-size: 11px; transition: background-color 0.15s, transform 0.15s; }

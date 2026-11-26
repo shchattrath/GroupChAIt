@@ -207,7 +207,7 @@ export function RoomView({ state, refresh, toast }: Props) {
         >
           {shown.length === 0 ? <div className="empty">Quiet in here. Say hi to your agents below.</div> : null}
           {shown.map((ev) => (
-            <Message key={ev.eventId} ev={ev} accents={accents} reply={ev.replyToEventId ? byEvent.get(ev.replyToEventId) : undefined} fresh={ev.cursor > (baseline.current ?? 0)} onCwd={setGitCwd} />
+            <Message key={ev.eventId} ev={ev} accents={accents} reply={ev.replyToEventId ? byEvent.get(ev.replyToEventId) : undefined} fresh={ev.cursor > (baseline.current ?? 0)} onCwd={setGitCwd} onReact={(id, emoji) => void run(() => api.reactToEvent(id, emoji))} />
           ))}
         </div>
 
@@ -240,7 +240,29 @@ export function RoomView({ state, refresh, toast }: Props) {
   );
 }
 
-function Message({ ev, accents, reply, fresh, onCwd }: { ev: RoomEvent; accents: Map<string, string>; reply?: RoomEvent; fresh: boolean; onCwd: (cwd: string) => void }) {
+const QUICK_EMOJI = ["👍", "👀", "😂", "🔥", "🎉", "❤️"];
+
+function Reactions({ ev, onReact }: { ev: RoomEvent; onReact: (eventId: string, emoji: string) => void }) {
+  const groups = new Map<string, string[]>();
+  const mine = new Set<string>();
+  (ev.reactions ?? []).forEach((r) => {
+    groups.set(r.emoji, [...(groups.get(r.emoji) ?? []), r.actorName]);
+    if (r.actorId === "human") mine.add(r.emoji);
+  });
+  if (groups.size === 0) return null;
+  return (
+    <div className="reactions">
+      {[...groups].map(([emoji, names]) => (
+        <button key={emoji} className={"react-pill" + (mine.has(emoji) ? " mine" : "")} title={names.join(", ")} aria-pressed={mine.has(emoji)} onClick={() => onReact(ev.eventId, emoji)}>
+          {emoji} {names.length}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Message({ ev, accents, reply, fresh, onCwd, onReact }: { ev: RoomEvent; accents: Map<string, string>; reply?: RoomEvent; fresh: boolean; onCwd: (cwd: string) => void; onReact: (eventId: string, emoji: string) => void }) {
+  const [picking, setPicking] = useState(false);
   const accent = ev.authorAccent ?? "#6366F1";
   const human = ev.authorKind === "human";
   return (
@@ -256,6 +278,20 @@ function Message({ ev, accents, reply, fresh, onCwd }: { ev: RoomEvent; accents:
               {shortPath(ev.authorCwd, 28)}
             </button>
           ) : null}
+          <span className="react-add">
+            {picking ? (
+              <span className="react-picker" role="group" aria-label="Pick a reaction">
+                {QUICK_EMOJI.map((e) => (
+                  <button key={e} className="react-opt" onClick={() => { setPicking(false); onReact(ev.eventId, e); }}>
+                    {e}
+                  </button>
+                ))}
+              </span>
+            ) : null}
+            <button className="icon-btn react-trigger" title="Add reaction" aria-label="Add reaction" aria-expanded={picking} onClick={() => setPicking((v) => !v)}>
+              {picking ? "✕" : "☺+"}
+            </button>
+          </span>
         </div>
         {ev.replyToEventId ? (
           <div className="reply muted small">
@@ -266,6 +302,7 @@ function Message({ ev, accents, reply, fresh, onCwd }: { ev: RoomEvent; accents:
         <div className="msg-body">
           <Body text={ev.body} accents={accents} />
         </div>
+        <Reactions ev={ev} onReact={onReact} />
         {ev.targets.length > 0 ? (
           <div className="targets">
             {ev.targets.map((t) => (

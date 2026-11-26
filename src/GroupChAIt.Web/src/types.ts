@@ -43,6 +43,15 @@ export interface RoomEvent {
   replyToEventId: string | null;
   createdAt: string;
   targets: EventTarget[];
+  reactions?: RoomReaction[];
+}
+
+export interface RoomReaction {
+  eventId: string;
+  actorId: string;
+  actorName: string;
+  emoji: string;
+  createdAt: string;
 }
 
 export interface RoomNote {

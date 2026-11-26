@@ -37,6 +37,7 @@ export const api = {
   state: () => call<AppState>("GET", "/api/state"),
   send: (body: string, targetProfileIds: string[], replyToEventId?: string) =>
     call<{ eventId: string }>("POST", "/api/room/send", { body, targetProfileIds, replyToEventId }),
+  reactToEvent: (eventId: string, emoji: string) => call<unknown>("POST", "/api/room/react", { eventId, emoji }),
   setNote: (key: string, content: string) => call<RoomNote>("POST", "/api/room/notes", { key, content }),
   deleteNote: (key: string) => call<{ deleted: boolean }>("DELETE", `/api/room/notes/${enc(key)}`),
   pause: (roomPaused: boolean, pausedProfileIds: string[]) =>
