@@ -50,3 +50,7 @@ groupchait-config*.json
 
 # Local design documents
 design-documents/
+
+# Web frontend
+node_modules/
+src/GroupChAIt.Web/dist/
