@@ -341,6 +341,22 @@ public sealed class AcpWebApiTests : IAsyncLifetime
       "stopped",
       (await stop.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
   }
+
+  [Fact]
+  public async Task RegenerateAndDeleteStopTheProfileAcpSession()
+  {
+    var configPath = Path.Combine(_root, "configs", _profileId + ".json");
+    Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+    File.WriteAllText(configPath, "{}");
+
+    Assert.Equal(
+      HttpStatusCode.OK,
+      (await _http.PostAsync($"/api/profiles/{_profileId}/regenerate", null)).StatusCode);
+    Assert.Equal(HttpStatusCode.OK, (await _http.DeleteAsync($"/api/profiles/{_profileId}")).StatusCode);
+
+    var snapshot = await _http.GetFromJsonAsync<JsonElement>($"/api/acp/{_profileId}");
+    Assert.Equal("stopped", snapshot.GetProperty("status").GetString());
+  }
 }
 
 public sealed class ChildProcessJobTests

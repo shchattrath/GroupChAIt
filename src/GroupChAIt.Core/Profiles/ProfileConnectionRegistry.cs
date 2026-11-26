@@ -13,6 +13,8 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     new(StringComparer.Ordinal);
   private readonly Dictionary<string, string> _profileConnections =
     new(StringComparer.Ordinal);
+  private readonly Dictionary<string, long> _lastReadCursors =
+    new(StringComparer.Ordinal);
 
   public event EventHandler? Changed;
 
@@ -34,6 +36,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
           profile,
           connection,
           false,
+          null,
           null,
           null,
           null,
@@ -59,6 +62,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
       changed = !state.Joined ||
         state.Cwd != cwd ||
         state.Status != status;
+      _lastReadCursors.TryAdd(state.Profile.Id, initialCursor);
       _connections[connection.ConnectionId] =
         state with
         {
@@ -110,6 +114,51 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     return true;
   }
 
+  public void UpdateReadCursor(PipeConnectionInfo connection, long cursor)
+  {
+    lock (_gate)
+    {
+      if (!_connections.TryGetValue(connection.ConnectionId, out var state))
+      {
+        return;
+      }
+
+      var current = _lastReadCursors.GetValueOrDefault(state.Profile.Id);
+      var next = Math.Max(current, cursor);
+      _lastReadCursors[state.Profile.Id] = next;
+      _connections[connection.ConnectionId] = state with { LastReadCursor = next };
+    }
+  }
+
+  public long? GetLastReadCursor(string profileId)
+  {
+    lock (_gate)
+    {
+      return _lastReadCursors.TryGetValue(profileId, out var cursor)
+        ? cursor
+        : null;
+    }
+  }
+
+  public void UpdateProfile(AgentProfile updated)
+  {
+    var changed = false;
+    lock (_gate)
+    {
+      if (_profileConnections.TryGetValue(updated.Id, out var connectionId) &&
+          _connections.TryGetValue(connectionId, out var state))
+      {
+        _connections[connectionId] = state with { Profile = updated };
+        changed = true;
+      }
+    }
+
+    if (changed)
+    {
+      Changed?.Invoke(this, EventArgs.Empty);
+    }
+  }
+
   public AgentProfile? GetProfile(PipeConnectionInfo connection)
   {
     lock (_gate)
@@ -153,6 +202,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     var changed = false;
     lock (_gate)
     {
+      _lastReadCursors.Remove(profileId);
       if (!_profileConnections.Remove(profileId, out var connectionId))
       {
         return false;
@@ -201,5 +251,6 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     string? Cwd,
     string? Status,
     DateTimeOffset? JoinedAt,
-    long? InitialCursor);
+    long? InitialCursor,
+    long? LastReadCursor);
 }

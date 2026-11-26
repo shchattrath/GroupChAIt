@@ -619,6 +619,99 @@ public sealed class ProfilePipeHostTests
     }
   }
 
+  [Fact]
+  public async Task Plain_read_advances_across_pages_and_reconnect_keeps_the_read_cursor()
+  {
+    var scope = await ProfileScope.CreateAsync();
+    try
+    {
+      var sender = await ConnectAsync(scope, "Architect");
+      var reader = await ConnectAsync(scope, "Reviewer");
+
+      for (var i = 0; i < 60; i++)
+      {
+        var sent = await scope.Handler.HandleAsync(
+          sender.Connection,
+          Command(RoomToolNames.Command, new { input = $"message {i}" }),
+          CancellationToken.None);
+        Assert.True(sent.Succeeded);
+      }
+
+      Assert.Equal(50, (await PlainReadAsync(scope, reader.Connection)).GetArrayLength());
+      Assert.Equal(10, (await PlainReadAsync(scope, reader.Connection)).GetArrayLength());
+
+      scope.Connections.OnDisconnected(reader.Connection);
+      await scope.Handler.HandleAsync(
+        sender.Connection,
+        Command(RoomToolNames.Command, new { input = "while you were away" }),
+        CancellationToken.None);
+
+      var handshake = new ProfileBridgeHandshakeValidator(scope.Repository, scope.Connections);
+      var accepted = await handshake.ValidateAsync(
+        new BridgeHandshake(GroupChAItProtocol.Version, "copilot-cli", "1.0.0", null, reader.RawToken),
+        CancellationToken.None);
+      var reconnected = new PipeConnectionInfo(accepted.ConnectionId!, "copilot-cli", "1.0.0", null);
+      await scope.Handler.HandleAsync(
+        reconnected,
+        Command("groupchait_join", new { cwd = @"C:\src\Reviewer" }),
+        CancellationToken.None);
+
+      var missed = await PlainReadAsync(scope, reconnected);
+      Assert.Equal(1, missed.GetArrayLength());
+      Assert.Equal("while you were away", missed[0].GetProperty("body").GetString());
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
+  [Fact]
+  public async Task Renaming_a_connected_profile_updates_the_roster_and_resolves_the_new_mention()
+  {
+    var scope = await ProfileScope.CreateAsync(withSignals: true);
+    try
+    {
+      var sender = await ConnectAsync(scope, "Architect");
+      var target = await ConnectAsync(scope, "Reviewer");
+
+      var updated = await scope.Repository.UpdateAsync(
+        target.Profile.Id,
+        new ProfileInput("Critic", "#29C7D8", "Prompt."));
+      scope.Connections.UpdateProfile(updated!);
+
+      Assert.Contains(
+        scope.Connections.GetJoinedConnections(),
+        state => state.Profile.DisplayName == "Critic");
+      var sent = await scope.Handler.HandleAsync(
+        sender.Connection,
+        Command(RoomToolNames.Command, new { input = "@Critic please look" }),
+        CancellationToken.None);
+
+      Assert.True(sent.Succeeded);
+      using var doc = JsonDocument.Parse(File.ReadAllText(scope.SignalPath));
+      Assert.Equal(
+        [target.Profile.Id],
+        doc.RootElement.GetProperty("targetProfileIds").EnumerateArray().Select(e => e.GetString()));
+    }
+    finally
+    {
+      await scope.DisposeAsync();
+    }
+  }
+
+  private static async Task<JsonElement> PlainReadAsync(
+    ProfileScope scope,
+    PipeConnectionInfo connection)
+  {
+    var read = await scope.Handler.HandleAsync(
+      connection,
+      Command(RoomToolNames.Command, new { input = "/read" }),
+      CancellationToken.None);
+    Assert.True(read.Succeeded);
+    return read.Payload!.Value.GetProperty("events").Clone();
+  }
+
   private static PipeCommand Command(string name, object payload)
   {
     return new(
@@ -659,13 +752,15 @@ public sealed class ProfilePipeHostTests
     return new ConnectedProfile(
       created.Profile,
       connection,
-      joined.Payload!.Value.GetProperty("headCursor").GetInt64());
+      joined.Payload!.Value.GetProperty("headCursor").GetInt64(),
+      created.RawToken);
   }
 
   private sealed record ConnectedProfile(
     AgentProfile Profile,
     PipeConnectionInfo Connection,
-    long InitialCursor);
+    long InitialCursor,
+    string RawToken);
 
   private sealed class ProfileScope : IAsyncDisposable
   {

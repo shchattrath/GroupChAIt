@@ -259,11 +259,6 @@ session.on("tool.execution_complete", (event) => {
       lastSeenSeq = Math.max(lastSeenSeq, payload.nextCursor);
       lastRungSeq = Math.max(lastRungSeq, lastSeenSeq);
     }
-  } else if (action === "send") {
-    if (typeof payload.cursor === "number") {
-      lastSeenSeq = Math.max(lastSeenSeq, payload.cursor);
-      lastRungSeq = Math.max(lastRungSeq, payload.cursor);
-    }
   }
 });
 

@@ -277,6 +277,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
           return;
         }
 
+        _options.Connections.UpdateProfile(updated);
         _options.RoomChanged.Pulse();
         await WriteJsonAsync(response, 200, ProfileWithConnection(updated));
         return;
@@ -292,6 +293,11 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         }
 
         _options.Connections.Revoke(id);
+        if (_options.Acp is not null)
+        {
+          await _options.Acp.StopAsync(id);
+        }
+
         _options.ConfigWriter.Delete(id);
         _options.RoomChanged.Pulse();
         await WriteJsonAsync(response, 200, new { deleted = true });
@@ -312,6 +318,11 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         }
 
         _options.Connections.Revoke(id);
+        if (_options.Acp is not null)
+        {
+          await _options.Acp.StopAsync(id);
+        }
+
         await _options.ConfigWriter.WriteAsync(id, _options.BridgePath, token, ct);
         _options.RoomChanged.Pulse();
         await WriteJsonAsync(response, 200, ProfileWithConnection(profile));

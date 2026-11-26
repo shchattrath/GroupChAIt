@@ -299,9 +299,12 @@ public sealed class ProfilePipeCommandHandler(
 
     if (message.MentionedHandles.Count > 0)
     {
-      var byName = joined.ToDictionary(
-        item => item.Profile.DisplayName,
+      var byName = new Dictionary<string, ProfileConnectionRegistry.ProfileConnectionState>(
         StringComparer.OrdinalIgnoreCase);
+      foreach (var item in joined)
+      {
+        byName.TryAdd(item.Profile.DisplayName, item);
+      }
       foreach (var handle in message.MentionedHandles)
       {
         if (byName.TryGetValue(handle, out var target) &&
@@ -376,7 +379,8 @@ public sealed class ProfilePipeCommandHandler(
     }
 
     var headCursor = await rooms.GetHeadCursorAsync(cancellationToken);
-    if (!connections.TryJoin(connection, cwd, status, headCursor))
+    var resumeCursor = connections.GetLastReadCursor(profile.Id) ?? headCursor;
+    if (!connections.TryJoin(connection, cwd, status, resumeCursor))
     {
       return Error(
         command,
@@ -465,7 +469,7 @@ public sealed class ProfilePipeCommandHandler(
 
     connections.TryUpdate(connection, cwd, status);
 
-    var afterCursor = state.InitialCursor ?? 0;
+    var afterCursor = state.LastReadCursor ?? state.InitialCursor ?? 0;
     if (command.Payload.TryGetProperty("afterCursor", out var afterElement) &&
         afterElement.ValueKind != JsonValueKind.Null)
     {
@@ -513,6 +517,8 @@ public sealed class ProfilePipeCommandHandler(
         RoomErrorCodes.EpochClosed,
         "The profile token was revoked while the room read was waiting.");
     }
+
+    connections.UpdateReadCursor(connection, read.NextCursor);
 
     var roster = connections.GetJoinedConnections()
       .Select(state => new

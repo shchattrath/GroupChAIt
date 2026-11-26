@@ -79,6 +79,8 @@ public sealed class BridgeSession(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+          // The abandoned request's response is still in flight; drop the pipe so it cannot be read as the next reply.
+          await CloseClientAsync();
           throw;
         }
         catch (Exception error) when (IsReconnectable(error))

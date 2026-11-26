@@ -179,6 +179,64 @@ public sealed class PipeTransportTests
   }
 
   [Fact]
+  public async Task Client_rejects_a_response_for_a_different_request()
+  {
+    var pipeName = $"groupchait-test-{Guid.NewGuid():N}";
+    var host = new GroupChAItPipeHost(
+      pipeName,
+      new TestHandshakeValidator(expectedToken: "expected-token"),
+      new DelegatePipeCommandHandler((_, _, _) =>
+        new PipeCommandResult("stale-request", true, null, null, null)));
+    using var stop = new CancellationTokenSource();
+    var hostTask = host.RunAsync(stop.Token);
+
+    await using var client = await GroupChAItPipeClient.ConnectAsync(
+      pipeName,
+      CreateHandshake("expected-token"),
+      CancellationToken.None);
+    var error = await Assert.ThrowsAsync<PipeProtocolException>(() =>
+      client.SendAsync("probe", new { }, CancellationToken.None));
+
+    stop.Cancel();
+    await IgnoreCancellationAsync(hostTask);
+    await host.StopAsync(CancellationToken.None);
+
+    Assert.Equal(RoomErrorCodes.InvalidArgument, error.ErrorCode);
+  }
+
+  [Fact]
+  public async Task Dead_client_cancels_a_waiting_handler_and_releases_the_connection()
+  {
+    var pipeName = $"groupchait-test-{Guid.NewGuid():N}";
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var handlerCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var observer = new DisconnectObserver();
+    var host = new GroupChAItPipeHost(
+      pipeName,
+      new TestHandshakeValidator(expectedToken: "expected-token"),
+      new WaitingPipeCommandHandler(started, handlerCancelled),
+      connectionObserver: observer);
+    using var stop = new CancellationTokenSource();
+    var hostTask = host.RunAsync(stop.Token);
+
+    var client = await GroupChAItPipeClient.ConnectAsync(
+      pipeName,
+      CreateHandshake("expected-token"),
+      CancellationToken.None);
+    var pending = client.SendAsync("probe", new { }, CancellationToken.None);
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    await client.DisposeAsync();
+    await handlerCancelled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    await observer.Disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    await Assert.ThrowsAnyAsync<Exception>(() => pending);
+
+    stop.Cancel();
+    await IgnoreCancellationAsync(hostTask);
+    await host.StopAsync(CancellationToken.None);
+  }
+
+  [Fact]
   public void Pipe_name_hides_the_user_sid_and_is_stable()
   {
     var first = PipeNameProvider.CreateForUserSid("S-1-5-21-111-222-333-1001");
@@ -233,6 +291,46 @@ public sealed class PipeTransportTests
           "Invalid profile token.");
 
       return ValueTask.FromResult(result);
+    }
+  }
+
+  private sealed class DisconnectObserver : IPipeConnectionObserver
+  {
+    public TaskCompletionSource Disconnected { get; } =
+      new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void OnConnected(PipeConnectionInfo connection)
+    {
+    }
+
+    public void OnDisconnected(PipeConnectionInfo connection)
+    {
+      Disconnected.TrySetResult();
+    }
+  }
+
+  private sealed class WaitingPipeCommandHandler(
+    TaskCompletionSource started,
+    TaskCompletionSource cancelled)
+    : IPipeCommandHandler
+  {
+    public async ValueTask<PipeCommandResult> HandleAsync(
+      PipeConnectionInfo connection,
+      PipeCommand command,
+      CancellationToken cancellationToken)
+    {
+      started.TrySetResult();
+      try
+      {
+        await Task.Delay(TimeSpan.FromSeconds(25), cancellationToken);
+      }
+      catch (OperationCanceledException)
+      {
+        cancelled.TrySetResult();
+        throw;
+      }
+
+      return new PipeCommandResult(command.RequestId, true, null, null, null);
     }
   }
 

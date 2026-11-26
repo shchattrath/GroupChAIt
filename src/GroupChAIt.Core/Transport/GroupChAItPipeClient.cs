@@ -68,9 +68,18 @@ public sealed class GroupChAItPipeClient : IAsyncDisposable
         name,
         JsonSerializer.SerializeToElement(payload, JsonSerializerOptions.Web));
       await PipeFrameCodec.WriteAsync(_stream, command, cancellationToken);
-      return await PipeFrameCodec.ReadAsync<PipeCommandResult>(
+      var response = await PipeFrameCodec.ReadAsync<PipeCommandResult>(
         _stream,
         cancellationToken);
+
+      if (!string.Equals(response.RequestId, command.RequestId, StringComparison.Ordinal))
+      {
+        throw new PipeProtocolException(
+          RoomErrorCodes.InvalidArgument,
+          "The host response did not match the request.");
+      }
+
+      return response;
     }
     finally
     {

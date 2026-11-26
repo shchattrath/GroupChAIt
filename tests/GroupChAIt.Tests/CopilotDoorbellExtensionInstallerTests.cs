@@ -23,6 +23,7 @@ public sealed class CopilotDoorbellExtensionInstallerTests
       Assert.Contains("JITTER_MAX_MS = 4000", script, StringComparison.Ordinal);
       Assert.Contains("only reply if relevant to your role", script, StringComparison.Ordinal);
       Assert.Contains("Do not spawn subagents", script, StringComparison.Ordinal);
+      Assert.DoesNotContain("action === \"send\"", script, StringComparison.Ordinal);
     }
     finally
     {

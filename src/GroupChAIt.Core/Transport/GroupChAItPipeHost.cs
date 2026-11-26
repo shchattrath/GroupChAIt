@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using GroupChAIt.Core.Protocol;
+using Microsoft.Win32.SafeHandles;
 
 namespace GroupChAIt.Core.Transport;
 
@@ -136,10 +138,30 @@ public sealed class GroupChAItPipeHost(
 
           try
           {
-            var response = await commandHandler.HandleAsync(
-              connection,
-              command,
-              cancellationToken);
+            using var clientGone =
+              CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var monitor = CancelWhenClientDisconnectsAsync(stream, clientGone);
+            PipeCommandResult response;
+            try
+            {
+              response = await commandHandler.HandleAsync(
+                connection,
+                command,
+                clientGone.Token);
+            }
+            catch (OperationCanceledException) when (
+              clientGone.IsCancellationRequested &&
+              !cancellationToken.IsCancellationRequested)
+            {
+              // The bridge died mid-command; return so the profile is released immediately.
+              return;
+            }
+            finally
+            {
+              clientGone.Cancel();
+              await monitor;
+            }
+
             await PipeFrameCodec.WriteAsync(stream, response, cancellationToken);
           }
           catch (PipeProtocolException error)
@@ -176,6 +198,61 @@ public sealed class GroupChAItPipeHost(
       _connectionSlots.Release();
     }
   }
+
+  private static async Task CancelWhenClientDisconnectsAsync(
+    NamedPipeServerStream stream,
+    CancellationTokenSource clientGone)
+  {
+    if (!OperatingSystem.IsWindows())
+    {
+      return;
+    }
+
+    try
+    {
+      while (!clientGone.IsCancellationRequested)
+      {
+        if (IsClientBroken(stream))
+        {
+          clientGone.Cancel();
+          return;
+        }
+
+        await Task.Delay(TimeSpan.FromMilliseconds(250), clientGone.Token);
+      }
+    }
+    catch (OperationCanceledException)
+    {
+    }
+    catch (ObjectDisposedException)
+    {
+    }
+  }
+
+  // PeekNamedPipe reads nothing, so it can probe a quiet pipe for a closed client.
+  private static bool IsClientBroken(NamedPipeServerStream stream)
+  {
+    return !PeekNamedPipe(
+        stream.SafePipeHandle,
+        IntPtr.Zero,
+        0,
+        IntPtr.Zero,
+        out _,
+        IntPtr.Zero) &&
+      Marshal.GetLastWin32Error() == ErrorBrokenPipe;
+  }
+
+  private const int ErrorBrokenPipe = 109;
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  private static extern bool PeekNamedPipe(
+    SafePipeHandle hNamedPipe,
+    IntPtr lpBuffer,
+    uint nBufferSize,
+    IntPtr lpBytesRead,
+    out uint lpTotalBytesAvail,
+    IntPtr lpBytesLeftThisMessage);
 
   private static Task WriteFailureAsync(
     Stream stream,

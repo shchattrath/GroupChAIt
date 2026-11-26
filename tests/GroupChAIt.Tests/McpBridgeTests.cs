@@ -172,6 +172,72 @@ public sealed class McpBridgeTests
     Assert.Equal(1, readCount);
   }
 
+  [Fact]
+  public async Task Cancelled_call_drops_the_pipe_so_the_next_call_gets_its_own_response()
+  {
+    var pipeName = $"groupchait-test-{Guid.NewGuid():N}";
+    var environment = new Dictionary<string, string?>
+    {
+      [GroupChAItProtocol.ProfileTokenEnvironmentVariable] = "bridge-secret",
+      [GroupChAItProtocol.PipeNameEnvironmentVariable] = pipeName
+    };
+    var handshakes = 0;
+    var joins = 0;
+    var reads = 0;
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var host = new GroupChAItPipeHost(
+      pipeName,
+      new DelegateHandshakeValidator((_, _) =>
+      {
+        Interlocked.Increment(ref handshakes);
+        return new BridgeHandshakeResult(true, Guid.NewGuid().ToString("N"), null, null);
+      }),
+      new AsyncCommandHandler(async (_, command, cancellationToken) =>
+      {
+        var input = command.Payload.GetProperty("input").GetString() ?? "";
+        if (input.StartsWith("/join", StringComparison.Ordinal))
+        {
+          Interlocked.Increment(ref joins);
+        }
+        else if (Interlocked.Increment(ref reads) == 1)
+        {
+          started.SetResult();
+          await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        return new PipeCommandResult(
+          command.RequestId,
+          true,
+          JsonSerializer.SerializeToElement(new { ok = true }),
+          null,
+          null);
+      }));
+    using var stop = new CancellationTokenSource();
+    var hostTask = host.RunAsync(stop.Token);
+    await using var session = new BridgeSession(
+      CliBridgeAdapterRegistry.CreateDefault(),
+      name => environment.GetValueOrDefault(name));
+    var tools = new GroupChAItRoomTools(session);
+
+    Assert.False((await tools.Execute("/join", @"C:\src\cancel", cancellationToken: CancellationToken.None)).IsError);
+
+    using var cancel = new CancellationTokenSource();
+    var pending = tools.Execute("/read", cancellationToken: cancel.Token);
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    await cancel.CancelAsync();
+    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+
+    var next = await tools.Execute("/read", cancellationToken: CancellationToken.None);
+
+    stop.Cancel();
+    await IgnoreCancellationAsync(hostTask);
+    await host.StopAsync(CancellationToken.None);
+
+    Assert.False(next.IsError);
+    Assert.Equal(2, handshakes);
+    Assert.Equal(2, joins);
+  }
+
   private static async Task IgnoreCancellationAsync(Task task)
   {
     try
@@ -192,6 +258,19 @@ public sealed class McpBridgeTests
       CancellationToken cancellationToken)
     {
       return ValueTask.FromResult(validate(handshake, cancellationToken));
+    }
+  }
+
+  private sealed class AsyncCommandHandler(
+    Func<PipeConnectionInfo, PipeCommand, CancellationToken, Task<PipeCommandResult>> handle)
+    : IPipeCommandHandler
+  {
+    public async ValueTask<PipeCommandResult> HandleAsync(
+      PipeConnectionInfo connection,
+      PipeCommand command,
+      CancellationToken cancellationToken)
+    {
+      return await handle(connection, command, cancellationToken);
     }
   }
 
