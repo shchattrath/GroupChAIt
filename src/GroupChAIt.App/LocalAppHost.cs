@@ -58,8 +58,23 @@ internal sealed class LocalAppHost : IAsyncDisposable
         "Another GroupChAIt window already owns the local room host.");
     }
 
+    try
+    {
+      await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+    }
+    catch
+    {
+      _singleHostLock.Dispose();
+      _singleHostLock = null;
+      throw;
+    }
+  }
+
+  private async Task StartCoreAsync(CancellationToken cancellationToken)
+  {
     await _profiles.InitializeAsync(cancellationToken).ConfigureAwait(false);
     await _rooms.InitializeAsync(cancellationToken).ConfigureAwait(false);
+    _signals.ReconcileWithHead(await _rooms.GetHeadCursorAsync(cancellationToken).ConfigureAwait(false));
 
     try
     {

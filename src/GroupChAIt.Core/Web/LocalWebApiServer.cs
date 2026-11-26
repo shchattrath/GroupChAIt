@@ -998,26 +998,52 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   private static async Task<object> GitSummaryAsync(string cwd, CancellationToken ct)
   {
     var inside = await RunGitAsync(cwd, ["rev-parse", "--is-inside-work-tree"], ct);
-    if (inside is not { ExitCode: 0 } || inside.Output.Trim() != "true")
+    if (inside.TimedOut)
     {
-      return new { isGitRepo = false, branch = (string?)null, status = "", diffStat = "" };
+      return new
+      {
+        isGitRepo = false,
+        branch = (string?)null,
+        status = "",
+        diffStat = "",
+        timedOut = true,
+        error = "Git timed out."
+      };
     }
 
-    var branch = await RunGitAsync(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], ct);
-    var status = await RunGitAsync(cwd, ["status", "--short"], ct);
-    var diff = await RunGitAsync(cwd, ["diff", "--stat"], ct);
+    if (inside.ExitCode != 0 || inside.StdOut.Trim() != "true")
+    {
+      return new
+      {
+        isGitRepo = false,
+        branch = (string?)null,
+        status = "",
+        diffStat = "",
+        timedOut = false,
+        error = (string?)null
+      };
+    }
+
+    var branchTask = RunGitAsync(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], ct);
+    var statusTask = RunGitAsync(cwd, ["status", "--short"], ct);
+    var diffTask = RunGitAsync(cwd, ["diff", "--stat"], ct);
+    await Task.WhenAll(branchTask, statusTask, diffTask);
+    var (branch, status, diff) = (branchTask.Result, statusTask.Result, diffTask.Result);
+    var timedOut = branch.TimedOut || status.TimedOut || diff.TimedOut;
     return new
     {
       isGitRepo = true,
-      branch = branch?.ExitCode == 0 ? branch.Output.Trim() : null,
-      status = status?.Output.TrimEnd() ?? "",
-      diffStat = diff?.Output.TrimEnd() ?? ""
+      branch = branch.ExitCode == 0 ? branch.StdOut.Trim() : null,
+      status = status.StdOut.TrimEnd(),
+      diffStat = diff.StdOut.TrimEnd(),
+      timedOut,
+      error = timedOut ? "Git timed out; the summary may be incomplete." : null
     };
   }
 
-  private sealed record GitResult(int ExitCode, string Output);
+  private readonly record struct GitResult(bool TimedOut, int ExitCode, string StdOut);
 
-  private static async Task<GitResult?> RunGitAsync(
+  private static async Task<GitResult> RunGitAsync(
     string cwd,
     string[] args,
     CancellationToken ct)
@@ -1030,7 +1056,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       CreateNoWindow = true,
       StandardOutputEncoding = Encoding.UTF8
     };
-    foreach (var arg in new[] { "-C", cwd, "-c", "core.fsmonitor=false" }.Concat(args))
+    foreach (var arg in new[] { "-C", cwd, "-c", "core.fsmonitor=false", "-c", "core.quotepath=false" }
+      .Concat(args))
     {
       info.ArgumentList.Add(arg);
     }
@@ -1045,7 +1072,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     }
     catch (System.ComponentModel.Win32Exception)
     {
-      return null;
+      return new GitResult(false, -1, "");
     }
 
     using (process)
@@ -1057,13 +1084,13 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       try
       {
         await process.WaitForExitAsync(timeout.Token);
-        return new GitResult(process.ExitCode, await stdout);
+        return new GitResult(false, process.ExitCode, await stdout);
       }
       catch (OperationCanceledException)
       {
         process.Kill(entireProcessTree: true);
         ct.ThrowIfCancellationRequested();
-        return null;
+        return new GitResult(true, -1, "");
       }
       finally
       {

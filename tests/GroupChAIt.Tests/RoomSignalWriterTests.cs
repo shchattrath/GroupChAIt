@@ -100,6 +100,44 @@ public sealed class RoomSignalWriterTests
   }
 
   [Fact]
+  public void ReconcileWithHead_resets_signal_that_is_ahead_of_the_database()
+  {
+    var directory = Path.Combine(
+      Path.GetTempPath(),
+      "GroupChAIt.SignalTests",
+      Guid.NewGuid().ToString("N"));
+
+    try
+    {
+      new RoomSignalWriter(directory).Write(
+        new RoomSignal(50, "x", RoomEventKinds.Message, ["a"], DateTimeOffset.UtcNow));
+
+      var writer = new RoomSignalWriter(directory);
+      writer.ReconcileWithHead(50);
+      Assert.Equal(50L, writer.Current!.Seq);
+      Assert.Equal(50L, writer.Current.LastTargetedSeq!["a"]);
+
+      writer.ReconcileWithHead(3);
+      using (var doc = JsonDocument.Parse(File.ReadAllText(writer.SignalPath)))
+      {
+        Assert.Equal(3L, doc.RootElement.GetProperty("seq").GetInt64());
+        Assert.Equal(0, doc.RootElement.GetProperty("targetProfileIds").GetArrayLength());
+        Assert.Empty(doc.RootElement.GetProperty("lastTargetedSeq").EnumerateObject());
+      }
+
+      writer.Write(new RoomSignal(4, "x", RoomEventKinds.Message, ["a"], DateTimeOffset.UtcNow));
+      Assert.Equal(4L, writer.Current!.LastTargetedSeq!["a"]);
+    }
+    finally
+    {
+      if (Directory.Exists(directory))
+      {
+        Directory.Delete(directory, true);
+      }
+    }
+  }
+
+  [Fact]
   public void Write_atomically_persists_bodyless_signal_without_temp_files()
   {
     var directory = Path.Combine(

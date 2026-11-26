@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -34,13 +35,45 @@ public sealed partial class MainPage : Page
         try
         {
             await WebUi.EnsureCoreWebView2Async();
-            WebUi.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-            WebUi.CoreWebView2.Navigate(url);
+            var webView = WebUi.CoreWebView2;
+            webView.Settings.AreDefaultContextMenusEnabled = true;
+            var origin = new Uri(url).GetLeftPart(UriPartial.Authority) + "/";
+            webView.NewWindowRequested += (_, e) =>
+            {
+                e.Handled = true;
+                OpenExternal(e.Uri);
+            };
+            webView.NavigationStarting += (_, e) =>
+            {
+                if (!e.Uri.StartsWith(origin, StringComparison.OrdinalIgnoreCase))
+                {
+                    e.Cancel = true;
+                    OpenExternal(e.Uri);
+                }
+            };
+            webView.Navigate(url);
         }
         catch (Exception error) when (error is InvalidOperationException or
                                       System.Runtime.InteropServices.COMException)
         {
             ShowError("The web view could not start", error.Message);
+        }
+    }
+
+    private static void OpenExternal(string uri)
+    {
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed) ||
+            parsed.Scheme is not ("http" or "https"))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
         }
     }
 

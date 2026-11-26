@@ -124,6 +124,36 @@ public sealed class RoomSignalWriter(string signalDirectory)
     Raise(updated);
   }
 
+  // Resets a stale signal left over from a deleted/recreated database so agents don't wait for a seq the room never reaches.
+  public void ReconcileWithHead(long headCursor)
+  {
+    RoomSignal reset;
+    lock (_gate)
+    {
+      EnsureLoaded();
+      if (_last is null ||
+        (_last.Seq <= headCursor && _lastTargetedSeq.Values.All(seq => seq <= headCursor)))
+      {
+        return;
+      }
+
+      _lastTargetedSeq.Clear();
+      reset = _last with
+      {
+        Seq = headCursor,
+        AuthorProfileId = null,
+        Kind = RoomEventKinds.Message,
+        TargetProfileIds = [],
+        UpdatedAt = DateTimeOffset.UtcNow,
+        IsBroadcast = false,
+        LastTargetedSeq = new Dictionary<string, long>()
+      };
+      WriteFile(reset);
+    }
+
+    Raise(reset);
+  }
+
   private void EnsureLoaded()
   {
     if (_loaded)

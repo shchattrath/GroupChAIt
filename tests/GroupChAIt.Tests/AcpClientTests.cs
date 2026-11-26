@@ -359,6 +359,125 @@ public sealed class AcpWebApiTests : IAsyncLifetime
   }
 }
 
+public sealed class AcpSessionManagerTests : IAsyncLifetime
+{
+  private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+  // Fake agent: records each prompt in its own file, echoes it as a chunk and ends the turn, except "hold*" prompts, which wait for session/cancel.
+  private const string AgentScript = """
+    $hold = $null
+    function Send($s) { [Console]::Out.WriteLine($s); [Console]::Out.Flush() }
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+      $m = $line | ConvertFrom-Json
+      if ($m.method -eq 'initialize') {
+        Send ('{"jsonrpc":"2.0","id":' + $m.id + ',"result":{"protocolVersion":1}}')
+      } elseif ($m.method -eq 'session/new') {
+        Send ('{"jsonrpc":"2.0","id":' + $m.id + ',"result":{"sessionId":"s-1"}}')
+      } elseif ($m.method -eq 'session/prompt') {
+        $text = $m.params.prompt[0].text
+        Set-Content -Path (Join-Path $PSScriptRoot ('prompt-' + [guid]::NewGuid().ToString('N') + '.txt')) -Value $text
+        if ($text -like 'hold*') { $hold = $m.id; continue }
+        $chunk = ('echo: ' + $text) | ConvertTo-Json -Compress
+        Send ('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":' + $chunk + '}}}}')
+        Send ('{"jsonrpc":"2.0","id":' + $m.id + ',"result":{"stopReason":"end_turn"}}')
+      } elseif ($m.method -eq 'session/cancel' -and $null -ne $hold) {
+        Send ('{"jsonrpc":"2.0","id":' + $hold + ',"result":{"stopReason":"cancelled"}}')
+        $hold = $null
+      }
+    }
+    """;
+
+  private readonly string _root = Path.Combine(
+    Path.GetTempPath(),
+    "groupchait-acpmgr-" + Guid.NewGuid().ToString("N"));
+  private AcpSessionManager _acp = null!;
+  private string _profileId = "";
+
+  public async Task InitializeAsync()
+  {
+    Directory.CreateDirectory(_root);
+    var db = Path.Combine(_root, "room.db");
+    var profiles = new SqliteProfileRepository(db);
+    await profiles.InitializeAsync();
+    _profileId = (await profiles.CreateAsync(new ProfileInput("Ada", "#112233", "Be kind."))).Profile.Id;
+
+    var configWriter = new CopilotConnectionConfigWriter(Path.Combine(_root, "configs"));
+    Directory.CreateDirectory(Path.Combine(_root, "configs"));
+    File.WriteAllText(configWriter.GetPath(_profileId), "{}");
+    File.WriteAllText(Path.Combine(_root, "agent.ps1"), AgentScript);
+    var launcher = Path.Combine(_root, "agent.cmd");
+    File.WriteAllText(
+      launcher,
+      "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0agent.ps1\"\r\n");
+    _acp = new AcpSessionManager(profiles, configWriter, launcher);
+    await _acp.StartAsync(_profileId, _root, false);
+    await WaitAsync(() => Snapshot().Messages.Any(message => message.Role == "assistant") && !Snapshot().IsWorking);
+  }
+
+  public async Task DisposeAsync()
+  {
+    await _acp.DisposeAsync();
+    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+    try
+    {
+      Directory.Delete(_root, true);
+    }
+    catch (IOException)
+    {
+    }
+  }
+
+  [Fact]
+  public async Task CancelTurnDropsQueuedPrompts()
+  {
+    await _acp.SendPromptAsync(_profileId, "hold one");
+    await WaitAsync(() => ReadPrompts().Contains("hold one"));
+    await _acp.SendPromptAsync(_profileId, "queued a");
+    await _acp.SendPromptAsync(_profileId, "queued b");
+
+    await _acp.CancelTurnAsync(_profileId);
+    await WaitAsync(() => !Snapshot().IsWorking);
+    await Task.Delay(500);
+
+    Assert.DoesNotContain(ReadPrompts(), text => text.StartsWith("queued", StringComparison.Ordinal));
+  }
+
+  [Fact]
+  public async Task UserMessageIsListedBeforeTheAssistantReply()
+  {
+    await _acp.SendPromptAsync(_profileId, "hello");
+    await WaitAsync(() => Snapshot().Messages.Any(message => message.Text == "echo: hello"));
+
+    var messages = Snapshot().Messages.ToList();
+    var user = messages.FindIndex(message => message.Role == "user" && message.Text == "hello");
+    var assistant = messages.FindIndex(message => message.Text == "echo: hello");
+    Assert.True(user >= 0 && user < assistant);
+  }
+
+  private AcpSessionSnapshot Snapshot() => _acp.GetSnapshot(_profileId);
+
+  private string[] ReadPrompts()
+  {
+    try
+    {
+      return [.. Directory.GetFiles(_root, "prompt-*.txt").Select(file => File.ReadAllText(file).Trim())];
+    }
+    catch (IOException)
+    {
+      return [];
+    }
+  }
+
+  private static async Task WaitAsync(Func<bool> condition)
+  {
+    using var cts = new CancellationTokenSource(Timeout);
+    while (!condition())
+    {
+      await Task.Delay(50, cts.Token);
+    }
+  }
+}
+
 public sealed class ChildProcessJobTests
 {
   [Fact]

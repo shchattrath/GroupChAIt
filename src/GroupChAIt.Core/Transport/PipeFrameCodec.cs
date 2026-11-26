@@ -8,8 +8,10 @@ namespace GroupChAIt.Core.Transport;
 /// <summary>Frames are a little-endian int32 length prefix plus a UTF-8 JSON body. Length is validated before allocation, so a peer cannot force oversized buffers.</summary>
 public static class PipeFrameCodec
 {
-  private static readonly JsonSerializerOptions JsonOptions = new(
-    JsonSerializerDefaults.Web);
+  private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+  {
+    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+  };
 
   public static async Task WriteAsync<T>(
     Stream stream,

@@ -103,7 +103,9 @@ public sealed class AcpSessionManager(
     RaiseChanged(session);
     try
     {
-      using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+      using var timeout = CancellationTokenSource.CreateLinkedTokenSource(
+        cancellationToken,
+        session.Stop.Token);
       timeout.CancelAfter(StartTimeout);
       await LaunchAsync(session, executable, configPath, allowGroupChaitTool, timeout.Token)
         .ConfigureAwait(false);
@@ -116,7 +118,14 @@ public sealed class AcpSessionManager(
         stderr = session.StderrTail.ToString().Trim();
       }
 
+      var stopRequested = session.Stop.IsCancellationRequested;
       await TerminateAsync(session).ConfigureAwait(false);
+      if (stopRequested)
+      {
+        RaiseChanged(session);
+        return BuildSnapshot(session);
+      }
+
       lock (session)
       {
         session.Status = "error";
@@ -129,10 +138,25 @@ public sealed class AcpSessionManager(
       throw new AcpSessionException(session.Error!);
     }
 
+    var stoppedWhileStarting = false;
     lock (session)
     {
-      session.Status = "ready";
-      session.UpdatedAt = DateTimeOffset.UtcNow;
+      if (session.Stop.IsCancellationRequested)
+      {
+        stoppedWhileStarting = true;
+      }
+      else
+      {
+        session.Status = "ready";
+        session.UpdatedAt = DateTimeOffset.UtcNow;
+      }
+    }
+
+    if (stoppedWhileStarting)
+    {
+      await TerminateAsync(session).ConfigureAwait(false);
+      RaiseChanged(session);
+      return BuildSnapshot(session);
     }
 
     session.PromptLoop = Task.Run(() => RunPromptsAsync(session));
@@ -214,12 +238,20 @@ public sealed class AcpSessionManager(
     }
 
     var session = RequireRunning(profileId);
+    var messageId = AddMessage(session, "user", text);
     if (!session.Prompts.Writer.TryWrite(new QueuedPrompt(text, false)))
     {
-      throw new AcpSessionException("Too many prompts are queued for this session.");
+      lock (session)
+      {
+        session.Messages.RemoveAll(message => message.Id == messageId);
+      }
+
+      throw new AcpSessionException(
+        session.Stop.IsCancellationRequested
+          ? "The ACP session is not running."
+          : "Too many prompts are queued.");
     }
 
-    AddMessage(session, "user", text);
     RaiseChanged(session);
     return Task.FromResult(BuildSnapshot(session));
   }
@@ -258,6 +290,15 @@ public sealed class AcpSessionManager(
   {
     var session = RequireRunning(profileId);
     CancelPermissions(session);
+    while (session.Prompts.Reader.TryRead(out _))
+    {
+    }
+
+    lock (session)
+    {
+      session.PendingWake = false;
+    }
+
     try
     {
       await session.Client!.CancelAsync(session.SessionId!).ConfigureAwait(false);
@@ -744,13 +785,14 @@ public sealed class AcpSessionManager(
     return id;
   }
 
-  private static void AddMessage(AcpSession session, string role, string text)
+  private static string AddMessage(AcpSession session, string role, string text)
   {
     lock (session)
     {
       EndStream(session);
-      AppendMessage(session, role, text);
+      var id = AppendMessage(session, role, text);
       session.UpdatedAt = DateTimeOffset.UtcNow;
+      return id;
     }
   }
 
@@ -926,7 +968,7 @@ public sealed class AcpSessionManager(
     public Channel<QueuedPrompt> Prompts { get; } = Channel.CreateBounded<QueuedPrompt>(
       new BoundedChannelOptions(MaxQueuedPrompts)
       {
-        SingleReader = true,
+        SingleReader = false,
         FullMode = BoundedChannelFullMode.Wait
       });
 

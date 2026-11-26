@@ -277,9 +277,29 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
 
     var summary = await GetJsonAsync($"/api/workspace/git-summary?cwd={Uri.EscapeDataString(_root)}");
     Assert.False(summary.GetProperty("isGitRepo").GetBoolean());
+    Assert.False(summary.GetProperty("timedOut").GetBoolean());
 
     await PostJsonAsync("/api/workspace/open", new { cwd = _root });
     Assert.Equal(Path.GetFullPath(_root), _openedFolder);
+  }
+
+  [Fact]
+  public async Task GitSummaryShowsNonAsciiFileNamesUnescaped()
+  {
+    var repo = Path.Combine(_root, "repo");
+    Directory.CreateDirectory(repo);
+    File.WriteAllText(Path.Combine(repo, "café.txt"), "x");
+    using (var init = System.Diagnostics.Process.Start(
+      new System.Diagnostics.ProcessStartInfo("git", ["-C", repo, "init", "-q"]) { CreateNoWindow = true })!)
+    {
+      await init.WaitForExitAsync();
+      Assert.Equal(0, init.ExitCode);
+    }
+
+    var summary = await GetJsonAsync($"/api/workspace/git-summary?cwd={Uri.EscapeDataString(repo)}");
+    Assert.True(summary.GetProperty("isGitRepo").GetBoolean());
+    Assert.False(summary.GetProperty("timedOut").GetBoolean());
+    Assert.Contains("café.txt", summary.GetProperty("status").GetString());
   }
 
   [Fact]
