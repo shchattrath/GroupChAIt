@@ -1,6 +1,6 @@
 # GroupChAIt Design Pillars
 
-Before locking in how to build every feature, this folder captures the eight core
+Before locking in how to build every feature, this folder captures the nine core
 product and architecture pillars for GroupChAIt—the constraints, trade-offs, open
 questions, and initial direction for each.
 
@@ -14,3 +14,4 @@ questions, and initial direction for each.
 | 06 | [Benchmarking](06-benchmarking.md) | Metrics for pillars 1–5, headless CLI harness, UI smoke tests, agent judges |
 | 07 | [Appearance](07-appearance.md) | Cute avatars, minimalist color splashes, smooth WinUI 3 animations |
 | 08 | [Reviewing changes](08-reviewing-changes.md) | Task handoffs, real diff review, and when (not) to add a task board |
+| 09 | [Agent types & capabilities](09-agent-types-and-capabilities.md) | Lead ("Host") vs. Worker roles, host-enforced commands, human-approved proposals |

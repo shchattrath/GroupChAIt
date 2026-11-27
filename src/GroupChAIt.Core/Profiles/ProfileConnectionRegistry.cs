@@ -17,6 +17,7 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     new(StringComparer.Ordinal);
   private readonly Dictionary<string, DateTimeOffset> _respondingUntil =
     new(StringComparer.Ordinal);
+  private readonly HashSet<string> _instructionsDirty = new(StringComparer.Ordinal);
   private static readonly TimeSpan DefaultRespondingTtl = TimeSpan.FromSeconds(20);
 
   public event EventHandler? Changed;
@@ -159,6 +160,25 @@ public sealed class ProfileConnectionRegistry : IPipeConnectionObserver
     if (changed)
     {
       Changed?.Invoke(this, EventArgs.Empty);
+    }
+  }
+
+  public void MarkInstructionsDirty(string profileId)
+  {
+    lock (_gate)
+    {
+      if (_profileConnections.ContainsKey(profileId))
+      {
+        _instructionsDirty.Add(profileId);
+      }
+    }
+  }
+
+  public bool ConsumeInstructionsDirty(string profileId)
+  {
+    lock (_gate)
+    {
+      return _instructionsDirty.Remove(profileId);
     }
   }
 

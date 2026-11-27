@@ -1,8 +1,8 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { api } from "../api";
 import type { AppState, ConfigInspect, Profile } from "../types";
 import { Avatar, AvatarPicker, getAvatarId, setAvatarId, type AvatarId } from "./Avatars";
-import { ConfirmButton, Drawer, copyText, errText } from "./common";
+import { ConfirmButton, Crown, Drawer, copyText, errText, leadFirst } from "./common";
 
 interface Props {
   state: AppState;
@@ -22,11 +22,16 @@ export function AgentsView({ state, refresh, toast }: Props) {
   return (
     <div className="agents">
       <aside className="roster">
-        <div className="rail-title">Profiles</div>
-        {state.profiles.map((p) => (
+        <div className="row between">
+          <div className="rail-title">Profiles</div>
+          <WorkerLimit state={state} refresh={refresh} toast={toast} />
+        </div>
+        {leadFirst(state.profiles).map((p) => (
           <button key={p.id} className={"nav-item" + (p.id === current ? " active" : "")} style={{ "--accent": p.accent } as CSSProperties} onClick={() => setSelected(p.id)}>
             <Avatar seed={p.id} accent={p.accent} size={30} />
             <b>@{p.displayName}</b>
+            {p.role === "lead" ? <Crown /> : null}
+            {p.tempPrompt ? <span className="temp-chip">Temp</span> : null}
             <i className="dot accent" />
           </button>
         ))}
@@ -45,6 +50,30 @@ export function AgentsView({ state, refresh, toast }: Props) {
         />
       </section>
     </div>
+  );
+}
+
+function WorkerLimit({ state, refresh, toast }: Props) {
+  const max = state.maxActiveWorkers ?? 4;
+  const [val, setVal] = useState(String(max));
+  useEffect(() => setVal(String(max)), [max]);
+  const commit = async () => {
+    const n = Math.round(Number(val));
+    if (!(n >= 1 && n <= 16)) return setVal(String(max));
+    if (n === max) return;
+    try {
+      await api.saveSettings(n);
+      await refresh();
+    } catch (e) {
+      toast(errText(e), true);
+      setVal(String(max));
+    }
+  };
+  return (
+    <label className="worker-limit small muted" title="Maximum active workers">
+      Workers: {state.activeWorkerCount ?? 0} /
+      <input className="input" type="number" min={1} max={16} value={val} onChange={(e) => setVal(e.target.value)} onBlur={() => void commit()} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} aria-label="Max active workers" />
+    </label>
   );
 }
 
@@ -84,6 +113,17 @@ function Editor({ profile, profiles, refresh, toast, onSaved, onDeleted }: { pro
       toast(errText(e), true);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const clearTemp = async () => {
+    if (!profile) return;
+    try {
+      await api.clearTempPrompt(profile.id);
+      await refresh();
+      toast("Temporary override cleared");
+    } catch (e) {
+      toast(errText(e), true);
     }
   };
 
@@ -143,8 +183,22 @@ function Editor({ profile, profiles, refresh, toast, onSaved, onDeleted }: { pro
         <button className="btn primary" disabled={!valid || busy} onClick={() => void save()}>
           {profile ? "Save" : "Create agent"}
         </button>
-        {profile ? <ConfirmButton label="Delete" confirmLabel="Delete agent" onConfirm={() => void remove()} /> : null}
+        {profile ? <ConfirmButton label="Delete" confirmLabel="Delete agent" onConfirm={() => void remove()} disabled={profile.role === "lead"} title={profile.role === "lead" ? "The host agent cannot be deleted." : undefined} /> : null}
       </div>
+
+      {profile?.tempPrompt ? (
+        <div className="card temp-callout">
+          <div className="row between">
+            <span className="label">
+              <span className="temp-chip">Temp</span> Active temporary override
+            </span>
+            <button className="btn small" onClick={() => void clearTemp()}>
+              Clear temp
+            </button>
+          </div>
+          <pre className="code">{profile.tempPrompt}</pre>
+        </div>
+      ) : null}
 
       {profile ? <ConnectionCard profile={profile} refresh={refresh} toast={toast} /> : null}
     </>

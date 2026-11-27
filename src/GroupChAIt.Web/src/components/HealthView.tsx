@@ -47,6 +47,11 @@ export function HealthView({ state, refresh, toast }: Props) {
           </div>
           {state.hostError ? <p className="error-text small">{state.hostError}</p> : <p className="muted small">Listening for agents.</p>}
         </Card>
+        <Card title="Active workers">
+          <div className="value">
+            {state.activeWorkerCount ?? 0} / {state.maxActiveWorkers ?? "—"}
+          </div>
+        </Card>
         <Card title="Named pipe">
           <code className="mono value">{state.pipeName ?? "—"}</code>
         </Card>

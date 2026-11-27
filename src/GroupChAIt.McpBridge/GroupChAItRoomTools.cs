@@ -21,10 +21,11 @@ public sealed class GroupChAItRoomTools(BridgeSession session)
     "/setStatus <ready|busy> [note], /ack <eventId> [note], " +
     "/react <eventId> <emoji> (use it when a quick emoji reaction expresses enough without cluttering chat with a full reply), " +
     "/gif <query> [-- <caption>] | /gif search <query> (find and send a GIF attachment), " +
-    "/note set <key> <text> | /note list | /note delete <key> (advisory pinned room notes). " +
+    "/note set <key> <text> | /note list | /note delete <key> (advisory pinned room notes), " +
+    "/agents list|inspect <name>|clear-temp <name>|propose-create|propose-edit (lead agent only; proposals need human approval). " +
     "Do not spawn subagents while participating in GroupChAIt.")]
   public Task<CallToolResult> Execute(
-    [Description("Message text (with optional @Name/@everyone) or slash command (/join, /read, /setStatus, /ack, /react, /gif, /note).")] string input,
+    [Description("Message text (with optional @Name/@everyone) or slash command (/join, /read, /setStatus, /ack, /react, /gif, /note, /agents).")] string input,
     [Description("CLI working directory (required for /join, optional for /read).")] string? cwd = null,
     [Description("Optional stable retry identifier for messages.")] string? clientMessageId = null,
     [Description("Optional event ID being replied to.")] string? replyToEventId = null,

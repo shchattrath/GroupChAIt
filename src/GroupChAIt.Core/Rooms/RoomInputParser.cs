@@ -52,6 +52,26 @@ public sealed record ParsedGifCommand(
   IReadOnlyList<string> MentionedHandles,
   bool MentionsEveryone) : ParsedRoomInput;
 
+public sealed record ParsedAgentsListCommand : ParsedRoomInput;
+
+public sealed record ParsedAgentsInspectCommand(
+  string TargetName) : ParsedRoomInput;
+
+public sealed record ParsedAgentsClearTempCommand(
+  string TargetName) : ParsedRoomInput;
+
+public sealed record ParsedAgentsProposeCreateCommand(
+  string Name,
+  string? Accent,
+  string Reason,
+  string Prompt) : ParsedRoomInput;
+
+public sealed record ParsedAgentsProposeEditCommand(
+  string TargetName,
+  bool Temporary,
+  string Reason,
+  string Prompt) : ParsedRoomInput;
+
 public sealed record ParsedUnknownCommand(
   string CommandName) : ParsedRoomInput;
 
@@ -93,6 +113,7 @@ public static partial class RoomInputParser
       "note" => ParseNote(rest),
       "react" => ParseReact(rest),
       "gif" => ParseGif(rest),
+      "agents" => ParseAgents(rest),
       _ => new ParsedUnknownCommand(commandName)
     };
   }
@@ -346,6 +367,89 @@ public static partial class RoomInputParser
     }
   }
 
+  private static ParsedRoomInput ParseAgents(string rest)
+  {
+    const string usage =
+      "Usage: /agents list | /agents inspect <name> | /agents clear-temp <name> | " +
+      "/agents propose-create <name> [--accent #hex] --reason <text> -- <prompt> | " +
+      "/agents propose-edit <name> --scope <temp|perm> --reason <text> -- <prompt>";
+    var (action, afterAction) = SplitFirstToken(rest);
+
+    switch (action.ToLowerInvariant())
+    {
+      case "list" when afterAction.Length == 0:
+        return new ParsedAgentsListCommand();
+
+      case "inspect" or "clear-temp":
+      {
+        if (afterAction.Length == 0 || afterAction.Any(char.IsWhiteSpace))
+        {
+          return new ParsedInvalidCommand("agents", usage);
+        }
+
+        return action.Equals("inspect", StringComparison.OrdinalIgnoreCase)
+          ? new ParsedAgentsInspectCommand(afterAction)
+          : new ParsedAgentsClearTempCommand(afterAction);
+      }
+
+      case "propose-create" or "propose-edit":
+      {
+        // The first standalone "--" ends the flags; everything after it is the prompt, verbatim.
+        var delimiter = PromptDelimiterPattern().Match(afterAction);
+        if (!delimiter.Success)
+        {
+          return new ParsedInvalidCommand("agents", usage);
+        }
+
+        var prompt = afterAction[(delimiter.Index + delimiter.Length)..].Trim();
+        var parts = AgentFlagPattern().Split(" " + afterAction[..delimiter.Index]);
+        var name = parts[0].Trim();
+        string? accent = null;
+        string? scope = null;
+        string? reason = null;
+        for (var i = 1; i + 1 < parts.Length; i += 2)
+        {
+          var value = parts[i + 1].Trim();
+          switch (parts[i])
+          {
+            case "accent":
+              accent = value;
+              break;
+            case "scope":
+              scope = value;
+              break;
+            default:
+              reason = value;
+              break;
+          }
+        }
+
+        if (name.Length == 0 ||
+            name.Any(char.IsWhiteSpace) ||
+            string.IsNullOrEmpty(reason) ||
+            prompt.Length == 0)
+        {
+          return new ParsedInvalidCommand("agents", usage);
+        }
+
+        if (action.Equals("propose-create", StringComparison.OrdinalIgnoreCase))
+        {
+          return new ParsedAgentsProposeCreateCommand(name, accent, reason, prompt);
+        }
+
+        return scope?.ToLowerInvariant() switch
+        {
+          "temp" or "temporary" => new ParsedAgentsProposeEditCommand(name, true, reason, prompt),
+          "perm" or "permanent" => new ParsedAgentsProposeEditCommand(name, false, reason, prompt),
+          _ => new ParsedInvalidCommand("agents", "--scope must be 'temp' or 'perm'. " + usage)
+        };
+      }
+
+      default:
+        return new ParsedInvalidCommand("agents", usage);
+    }
+  }
+
   private static (string First, string Remainder) SplitFirstToken(string text)
   {
     var trimmed = text.Trim();
@@ -365,6 +469,12 @@ public static partial class RoomInputParser
 
   [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant)]
   private static partial Regex NoteKeyPattern();
+
+  [GeneratedRegex(@"(?<=\s)--(?=\s|\z)", RegexOptions.CultureInvariant)]
+  private static partial Regex PromptDelimiterPattern();
+
+  [GeneratedRegex(@"\s--(accent|scope|reason)\s+", RegexOptions.CultureInvariant)]
+  private static partial Regex AgentFlagPattern();
 
   // The (?<!\w) lookbehind skips emails such as a@b.com; only standalone @handle tokens match.
   [GeneratedRegex(@"(?<!\w)@([A-Za-z0-9_-]+)\b", RegexOptions.CultureInvariant)]

@@ -187,6 +187,29 @@ public sealed class AcpSessionManager(
       .Select(session => session.ProfileId)];
   }
 
+  public int CountActiveWorkers(IEnumerable<string> leadProfileIds)
+  {
+    var leads = leadProfileIds.ToHashSet(StringComparer.Ordinal);
+    AcpSession[] all;
+    lock (_gate)
+    {
+      all = [.. _sessions.Values];
+    }
+
+    return all.Count(session =>
+    {
+      if (leads.Contains(session.ProfileId))
+      {
+        return false;
+      }
+
+      lock (session)
+      {
+        return session.Status is "starting" or "ready";
+      }
+    });
+  }
+
   public bool IsSessionWorking(string profileId)
   {
     var session = Find(profileId);

@@ -9,9 +9,31 @@ export interface Profile {
   configExists: boolean;
   command: string;
   allowToolCommand: string;
+  role?: "lead" | "worker";
+  tempPrompt?: string | null;
+}
+
+export interface ProfileProposal {
+  id: string;
+  kind: "create" | "edit";
+  targetProfileId: string | null;
+  targetProfileName: string | null;
+  proposedByProfileId: string;
+  proposedByName: string;
+  proposedName: string;
+  proposedAccent: string;
+  proposedDescription: string;
+  proposedPrompt: string;
+  currentPrompt: string | null;
+  scope: "permanent" | "temporary";
+  reason: string;
+  status: "pending" | "approved" | "rejected" | "superseded";
+  createdAt: string;
 }
 
 export interface RosterItem {
+  role?: "lead" | "worker";
+  hasTempPrompt?: boolean;
   profileId: string;
   name: string;
   accent: string;
@@ -130,6 +152,9 @@ export interface AppState {
   notes: RoomNote[];
   mediaProviders?: MediaProviderStatus[];
   acpSessions: AcpSessionSummary[];
+  proposals?: ProfileProposal[];
+  maxActiveWorkers?: number;
+  activeWorkerCount?: number;
 }
 
 export interface Connection {

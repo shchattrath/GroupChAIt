@@ -74,6 +74,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
   private async Task StartCoreAsync(CancellationToken cancellationToken)
   {
     await _profiles.InitializeAsync(cancellationToken).ConfigureAwait(false);
+    var seededLead = await _profiles.EnsureLeadProfileAsync(cancellationToken).ConfigureAwait(false);
     await _rooms.InitializeAsync(cancellationToken).ConfigureAwait(false);
     _signals.ReconcileWithHead(await _rooms.GetHeadCursorAsync(cancellationToken).ConfigureAwait(false));
 
@@ -91,7 +92,7 @@ internal sealed class LocalAppHost : IAsyncDisposable
     var host = new GroupChAItPipeHost(
       pipeName,
       new ProfileBridgeHandshakeValidator(_profiles, Connections),
-      new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged, _signals, mediaSearch),
+      new ProfilePipeCommandHandler(Connections, _rooms, RoomChanged, _signals, mediaSearch, _profiles),
       error => Console.Error.WriteLine(error),
       Connections);
     _signals.UpdatePauseState(false);
@@ -100,6 +101,14 @@ internal sealed class LocalAppHost : IAsyncDisposable
       CancellationToken.None);
 
     var configWriter = new CopilotConnectionConfigWriter(GroupChAItPaths.ConfigDirectory);
+    if (seededLead is not null)
+    {
+      await configWriter.WriteAsync(
+        seededLead.Profile.Id,
+        GroupChAItPaths.McpBridgePath,
+        seededLead.RawToken,
+        cancellationToken).ConfigureAwait(false);
+    }
     _acp = new AcpSessionManager(_profiles, configWriter);
     _wake = new RoomWakeCoordinator(_signals, Connections, _acp);
     _webServer = new LocalWebApiServer(new LocalWebApiOptions(

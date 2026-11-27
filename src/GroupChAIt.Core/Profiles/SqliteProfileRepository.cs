@@ -8,6 +8,20 @@ public sealed partial class SqliteProfileRepository(string databasePath)
   : IProfileRepository
 {
   private const int CurrentSchemaVersion = 1;
+  private const int MaxPromptLength = 16 * 1024;
+  private const int DefaultMaxActiveWorkers = 3;
+  private const string MaxActiveWorkersKey = "max_active_workers";
+  private const string ProposalColumns =
+    "id, kind, target_profile_id, target_profile_name, proposed_by_profile_id, " +
+    "proposed_by_name, proposed_name, proposed_accent, proposed_description, " +
+    "proposed_prompt, current_prompt, scope, reason, status, created_at";
+  private const string LeadDefaultPrompt =
+    "You are the lead coordinator (host) of this room. Break the user's goals into " +
+    "tasks, delegate them to worker agents by @mentioning them, and keep the room " +
+    "focused. Use /agents list and /agents inspect <name> to see the roster; use " +
+    "/agents propose-create or /agents propose-edit to suggest new or changed " +
+    "workers (the human approves every proposal). Do the work yourself when " +
+    "delegating would be slower.";
   private readonly string _connectionString =
     new SqliteConnectionStringBuilder
     {
@@ -64,6 +78,79 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       WHERE deleted_at IS NULL;
       """,
       cancellationToken);
+
+    var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    await using (var info = connection.CreateCommand())
+    {
+      info.Transaction = transaction;
+      info.CommandText = "PRAGMA table_info(profiles);";
+      await using var reader = await info.ExecuteReaderAsync(cancellationToken);
+      while (await reader.ReadAsync(cancellationToken))
+      {
+        columns.Add(reader.GetString(1));
+      }
+    }
+
+    if (!columns.Contains("role"))
+    {
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE profiles ADD COLUMN role TEXT NOT NULL DEFAULT 'worker';",
+        cancellationToken);
+    }
+
+    if (!columns.Contains("temp_prompt"))
+    {
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE profiles ADD COLUMN temp_prompt TEXT NULL;",
+        cancellationToken);
+    }
+
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_profiles_single_lead
+      ON profiles(role)
+      WHERE role = 'lead' AND deleted_at IS NULL;
+      """,
+      cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      CREATE TABLE IF NOT EXISTS profile_proposals (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        target_profile_id TEXT NULL,
+        target_profile_name TEXT NULL,
+        proposed_by_profile_id TEXT NOT NULL,
+        proposed_by_name TEXT NOT NULL,
+        proposed_name TEXT NOT NULL,
+        proposed_accent TEXT NOT NULL,
+        proposed_description TEXT NOT NULL,
+        proposed_prompt TEXT NOT NULL,
+        current_prompt TEXT NULL,
+        scope TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      """,
+      cancellationToken);
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      """,
+      cancellationToken);
     await ExecuteAsync(
       connection,
       transaction,
@@ -89,7 +176,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at
+             prompt_updated_at, created_at, role, temp_prompt
       FROM profiles
       WHERE deleted_at IS NULL
       ORDER BY display_name COLLATE NOCASE;
@@ -105,9 +192,17 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     return profiles;
   }
 
-  public async Task<CreateProfileResult> CreateAsync(
+  public Task<CreateProfileResult> CreateAsync(
     ProfileInput input,
     CancellationToken cancellationToken = default)
+  {
+    return CreateCoreAsync(input, ProfileRoles.Worker, cancellationToken);
+  }
+
+  private async Task<CreateProfileResult> CreateCoreAsync(
+    ProfileInput input,
+    string role,
+    CancellationToken cancellationToken)
   {
     var normalized = Validate(input);
     var now = DateTimeOffset.UtcNow;
@@ -118,7 +213,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       normalized.Accent,
       normalized.PersonalityPrompt,
       now,
-      now);
+      now,
+      role);
 
     await using var connection = await OpenAsync(cancellationToken);
     await using var command = connection.CreateCommand();
@@ -126,14 +222,15 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       """
       INSERT INTO profiles (
         id, display_name, accent, personality_prompt,
-        prompt_updated_at, token_hash, created_at, deleted_at
+        prompt_updated_at, token_hash, created_at, deleted_at, role
       )
       VALUES (
         $id, $displayName, $accent, $prompt,
-        $promptUpdatedAt, $tokenHash, $createdAt, NULL
+        $promptUpdatedAt, $tokenHash, $createdAt, NULL, $role
       );
       """;
     Add(command, "$id", profile.Id);
+    Add(command, "$role", role);
     Add(command, "$displayName", profile.DisplayName);
     Add(command, "$accent", profile.Accent);
     Add(command, "$prompt", profile.PersonalityPrompt);
@@ -198,6 +295,12 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     CancellationToken cancellationToken = default)
   {
     await using var connection = await OpenAsync(cancellationToken);
+    if (await ReadAsync(connection, profileId, cancellationToken) is
+        { Role: ProfileRoles.Lead })
+    {
+      throw new ProfileValidationException("The host agent cannot be deleted.");
+    }
+
     await using var command = connection.CreateCommand();
     command.CommandText =
       """
@@ -244,7 +347,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at
+             prompt_updated_at, created_at, role, temp_prompt
       FROM profiles
       WHERE token_hash = $tokenHash AND deleted_at IS NULL
       LIMIT 1;
@@ -255,6 +358,281 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     return await reader.ReadAsync(cancellationToken)
       ? ReadProfile(reader)
       : null;
+  }
+
+  public async Task<CreateProfileResult?> EnsureLeadProfileAsync(
+    CancellationToken cancellationToken = default)
+  {
+    var existing = await ListAsync(cancellationToken);
+    if (existing.Any(profile => profile.Role == ProfileRoles.Lead))
+    {
+      return null;
+    }
+
+    var name = existing.Any(profile =>
+        string.Equals(profile.DisplayName, "Host", StringComparison.OrdinalIgnoreCase))
+      ? "HostLead"
+      : "Host";
+    return await CreateCoreAsync(
+      new ProfileInput(name, "#6366F1", LeadDefaultPrompt),
+      ProfileRoles.Lead,
+      cancellationToken);
+  }
+
+  public async Task<AgentProfile?> SetTempPromptAsync(
+    string profileId,
+    string? tempPrompt,
+    CancellationToken cancellationToken = default)
+  {
+    var trimmed = string.IsNullOrWhiteSpace(tempPrompt) ? null : tempPrompt.Trim();
+    if (trimmed?.Length > MaxPromptLength)
+    {
+      throw new ProfileValidationException(
+        "Temporary prompt must contain at most 16384 characters.");
+    }
+
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText =
+      "UPDATE profiles SET temp_prompt = $tempPrompt WHERE id = $id AND deleted_at IS NULL;";
+    Add(command, "$id", profileId);
+    Add(command, "$tempPrompt", trimmed);
+    return await command.ExecuteNonQueryAsync(cancellationToken) == 0
+      ? null
+      : await ReadAsync(connection, profileId, cancellationToken);
+  }
+
+  public async Task<ProfileProposal> CreateProposalAsync(
+    string kind,
+    string? targetProfileId,
+    string? targetProfileName,
+    string proposedByProfileId,
+    string proposedByName,
+    string proposedName,
+    string proposedAccent,
+    string proposedDescription,
+    string proposedPrompt,
+    string? currentPrompt,
+    string scope,
+    string reason,
+    CancellationToken cancellationToken = default)
+  {
+    if (kind is not ("create" or "edit"))
+    {
+      throw new ProfileValidationException("Proposal kind must be 'create' or 'edit'.");
+    }
+
+    if (scope is not ("permanent" or "temporary"))
+    {
+      throw new ProfileValidationException("Proposal scope must be 'permanent' or 'temporary'.");
+    }
+
+    if (kind == "edit" && string.IsNullOrWhiteSpace(targetProfileId))
+    {
+      throw new ProfileValidationException("Edit proposals require a target profile.");
+    }
+
+    var normalized = Validate(new ProfileInput(proposedName, proposedAccent, proposedPrompt));
+    var trimmedReason = reason.Trim();
+    if (trimmedReason.Length is < 1 or > 1024)
+    {
+      throw new ProfileValidationException(
+        "Reason must contain between 1 and 1024 characters.");
+    }
+
+    var description = proposedDescription.Trim();
+    if (description.Length > 512)
+    {
+      throw new ProfileValidationException(
+        "Description must contain at most 512 characters.");
+    }
+
+    var proposal = new ProfileProposal(
+      Guid.NewGuid().ToString("N"),
+      kind,
+      kind == "edit" ? targetProfileId : null,
+      kind == "edit" ? targetProfileName : null,
+      proposedByProfileId,
+      proposedByName,
+      normalized.DisplayName,
+      normalized.Accent,
+      description,
+      normalized.PersonalityPrompt,
+      currentPrompt,
+      scope,
+      trimmedReason,
+      "pending",
+      DateTimeOffset.UtcNow);
+
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var transaction =
+      (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+    if (kind == "edit")
+    {
+      await ExecuteAsync(
+        connection,
+        transaction,
+        """
+        UPDATE profile_proposals SET status = 'superseded'
+        WHERE kind = 'edit' AND status = 'pending' AND target_profile_id = $target;
+        """,
+        cancellationToken,
+        ("$target", proposal.TargetProfileId));
+    }
+
+    await ExecuteAsync(
+      connection,
+      transaction,
+      """
+      INSERT INTO profile_proposals (
+        id, kind, target_profile_id, target_profile_name,
+        proposed_by_profile_id, proposed_by_name, proposed_name, proposed_accent,
+        proposed_description, proposed_prompt, current_prompt, scope, reason,
+        status, created_at
+      )
+      VALUES (
+        $id, $kind, $targetId, $targetName,
+        $byId, $byName, $name, $accent,
+        $description, $prompt, $currentPrompt, $scope, $reason,
+        $status, $createdAt
+      );
+      """,
+      cancellationToken,
+      ("$id", proposal.Id),
+      ("$kind", proposal.Kind),
+      ("$targetId", proposal.TargetProfileId),
+      ("$targetName", proposal.TargetProfileName),
+      ("$byId", proposal.ProposedByProfileId),
+      ("$byName", proposal.ProposedByName),
+      ("$name", proposal.ProposedName),
+      ("$accent", proposal.ProposedAccent),
+      ("$description", proposal.ProposedDescription),
+      ("$prompt", proposal.ProposedPrompt),
+      ("$currentPrompt", proposal.CurrentPrompt),
+      ("$scope", proposal.Scope),
+      ("$reason", proposal.Reason),
+      ("$status", proposal.Status),
+      ("$createdAt", Format(proposal.CreatedAt)));
+    await transaction.CommitAsync(cancellationToken);
+    return proposal;
+  }
+
+  public async Task<IReadOnlyList<ProfileProposal>> ListPendingProposalsAsync(
+    CancellationToken cancellationToken = default)
+  {
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText =
+      $"SELECT {ProposalColumns} FROM profile_proposals WHERE status = 'pending' " +
+      "ORDER BY created_at DESC;";
+
+    var proposals = new List<ProfileProposal>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken))
+    {
+      proposals.Add(ReadProposal(reader));
+    }
+
+    return proposals;
+  }
+
+  public async Task<ProfileProposal?> GetProposalAsync(
+    string id,
+    CancellationToken cancellationToken = default)
+  {
+    await using var connection = await OpenAsync(cancellationToken);
+    return await ReadProposalAsync(connection, id, cancellationToken);
+  }
+
+  public async Task<ProfileProposal?> UpdateProposalStatusAsync(
+    string id,
+    string status,
+    CancellationToken cancellationToken = default)
+  {
+    if (status is not ("pending" or "approved" or "rejected" or "superseded"))
+    {
+      throw new ProfileValidationException("Unknown proposal status.");
+    }
+
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText = "UPDATE profile_proposals SET status = $status WHERE id = $id;";
+    Add(command, "$id", id);
+    Add(command, "$status", status);
+    return await command.ExecuteNonQueryAsync(cancellationToken) == 0
+      ? null
+      : await ReadProposalAsync(connection, id, cancellationToken);
+  }
+
+  public async Task<int> GetMaxActiveWorkersAsync(
+    CancellationToken cancellationToken = default)
+  {
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText = "SELECT value FROM app_settings WHERE key = $key;";
+    Add(command, "$key", MaxActiveWorkersKey);
+    return await command.ExecuteScalarAsync(cancellationToken) is string text &&
+      int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value) &&
+      value is >= 1 and <= 16
+        ? value
+        : DefaultMaxActiveWorkers;
+  }
+
+  public async Task SetMaxActiveWorkersAsync(
+    int value,
+    CancellationToken cancellationToken = default)
+  {
+    if (value is < 1 or > 16)
+    {
+      throw new ProfileValidationException(
+        "Max active workers must be between 1 and 16.");
+    }
+
+    await using var connection = await OpenAsync(cancellationToken);
+    await ExecuteAsync(
+      connection,
+      null,
+      """
+      INSERT INTO app_settings(key, value) VALUES ($key, $value)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+      """,
+      cancellationToken,
+      ("$key", MaxActiveWorkersKey),
+      ("$value", value.ToString(CultureInfo.InvariantCulture)));
+  }
+
+  private static async Task<ProfileProposal?> ReadProposalAsync(
+    SqliteConnection connection,
+    string id,
+    CancellationToken cancellationToken)
+  {
+    await using var command = connection.CreateCommand();
+    command.CommandText =
+      $"SELECT {ProposalColumns} FROM profile_proposals WHERE id = $id;";
+    Add(command, "$id", id);
+
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    return await reader.ReadAsync(cancellationToken) ? ReadProposal(reader) : null;
+  }
+
+  private static ProfileProposal ReadProposal(SqliteDataReader reader)
+  {
+    return new ProfileProposal(
+      reader.GetString(0),
+      reader.GetString(1),
+      reader.IsDBNull(2) ? null : reader.GetString(2),
+      reader.IsDBNull(3) ? null : reader.GetString(3),
+      reader.GetString(4),
+      reader.GetString(5),
+      reader.GetString(6),
+      reader.GetString(7),
+      reader.GetString(8),
+      reader.GetString(9),
+      reader.IsDBNull(10) ? null : reader.GetString(10),
+      reader.GetString(11),
+      reader.GetString(12),
+      reader.GetString(13),
+      DateTimeOffset.Parse(reader.GetString(14), CultureInfo.InvariantCulture));
   }
 
   private static ProfileInput Validate(ProfileInput input)
@@ -304,7 +682,9 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       reader.GetString(2),
       reader.GetString(3),
       DateTimeOffset.Parse(reader.GetString(4), CultureInfo.InvariantCulture),
-      DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture));
+      DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture),
+      reader.GetString(6),
+      reader.IsDBNull(7) ? null : reader.GetString(7));
   }
 
   private static async Task<AgentProfile?> ReadAsync(
@@ -316,7 +696,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at
+             prompt_updated_at, created_at, role, temp_prompt
       FROM profiles
       WHERE id = $id AND deleted_at IS NULL;
       """;

@@ -4,6 +4,15 @@ import type { AcpSessionSnapshot, AppState, GitSummary } from "../types";
 
 export type StatusKind = "ready" | "busy" | "offline";
 
+export const leadFirst = <T extends { role?: string }>(xs: T[]): T[] => [...xs.filter((x) => x.role === "lead"), ...xs.filter((x) => x.role !== "lead")];
+
+export const Crown = () => (
+  <span className="crown" title="Lead agent" aria-label="Lead agent">
+    👑
+  </span>
+);
+
+
 export function statusKind(status: string | null | undefined): StatusKind {
   const s = (status ?? "").toLowerCase();
   if (s.includes("busy") || s.includes("working")) return "busy";
@@ -166,7 +175,7 @@ export function useAppState(openProfileId: string | null = null) {
   return { state, error, live, refresh, version, acpVersions, onSnapshotUpdated };
 }
 
-export function ConfirmButton({ label, confirmLabel, onConfirm, className = "btn", ariaLabel }: { label: string; confirmLabel: string; onConfirm: () => void; className?: string; ariaLabel?: string }) {
+export function ConfirmButton({ label, confirmLabel, onConfirm, className = "btn", ariaLabel, disabled, title }: { label: string; confirmLabel: string; onConfirm: () => void; className?: string; ariaLabel?: string; disabled?: boolean; title?: string }) {
   const [armed, setArmed] = useState(false);
   return armed ? (
     <span className="row tight">
@@ -178,7 +187,7 @@ export function ConfirmButton({ label, confirmLabel, onConfirm, className = "btn
       </button>
     </span>
   ) : (
-    <button type="button" className={className} aria-label={ariaLabel} onClick={() => setArmed(true)}>
+    <button type="button" className={className} aria-label={ariaLabel} disabled={disabled} title={title} onClick={() => setArmed(true)}>
       {label}
     </button>
   );

@@ -3,7 +3,7 @@ import { api } from "../api";
 import type { AppState, MediaSearchItem, MediaSearchResult, RoomEvent, RoomUi } from "../types";
 import { AttachmentList } from "./attachments/AttachmentList";
 import { Avatar } from "./Avatars";
-import { ConfirmButton, GitDrawer, StatusPill, errText, formatTime, shortPath } from "./common";
+import { ConfirmButton, Crown, GitDrawer, StatusPill, errText, formatTime, leadFirst, shortPath } from "./common";
 
 interface Props {
   state: AppState;
@@ -189,7 +189,7 @@ export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
       <aside className="roster">
         <div className="rail-title">Agents</div>
         {roster.length === 0 ? <p className="muted small pad">No agents connected yet. Launch Copilot CLI with a profile’s command from the Agents tab.</p> : null}
-        {roster.map((r) => {
+        {leadFirst(roster).map((r) => {
           const muted = paused.has(r.profileId);
           return (
             <div key={r.profileId} className="roster-item" style={{ "--accent": r.accent } as CSSProperties}>
@@ -197,6 +197,8 @@ export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
               <div className="roster-main">
                 <div className="roster-name">
                   <b>@{r.name}</b>
+                  {r.role === "lead" ? <Crown /> : null}
+                  {r.hasTempPrompt ? <span className="temp-chip">Temp</span> : null}
                   <StatusPill status={r.status} />
                 </div>
                 <div className="mono small muted ellipsis" title={r.cwd ?? ""}>

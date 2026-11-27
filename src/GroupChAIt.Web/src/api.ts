@@ -7,6 +7,7 @@ import type {
   MediaSearchResult,
   Profile,
   ProfileInput,
+  ProfileProposal,
   RoomAttachmentInput,
   RoomNote,
 } from "./types";
@@ -61,6 +62,12 @@ export const api = {
   updateProfile: (id: string, input: ProfileInput) =>
     call<{ profile: Profile; connection: Connection }>("PUT", `/api/profiles/${enc(id)}`, input),
   deleteProfile: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/profiles/${enc(id)}`),
+  proposals: () => call<ProfileProposal[]>("GET", "/api/proposals"),
+  approveProposal: (id: string, body: { name?: string; accent?: string; prompt?: string; cwd?: string; allowGroupChaitTool?: boolean }) =>
+    call<{ proposal: ProfileProposal; profile: Profile; launched: boolean; launchNotice: string | null }>("POST", `/api/proposals/${enc(id)}/approve`, body),
+  rejectProposal: (id: string) => call<{ proposal: ProfileProposal }>("POST", `/api/proposals/${enc(id)}/reject`),
+  clearTempPrompt: (id: string) => call<{ profile: Profile }>("POST", `/api/profiles/${enc(id)}/clear-temp`),
+  saveSettings: (maxActiveWorkers: number) => call<{ maxActiveWorkers: number }>("POST", "/api/settings", { maxActiveWorkers }),
   regenerate: (id: string) => call<{ profile: Profile; connection: Connection }>("POST", `/api/profiles/${enc(id)}/regenerate`),
   config: (id: string) => call<ConfigInspect>("GET", `/api/profiles/${enc(id)}/config`),
   getAcpSession: (profileId: string) => call<AcpSessionSnapshot>("GET", `/api/acp/${enc(profileId)}`),

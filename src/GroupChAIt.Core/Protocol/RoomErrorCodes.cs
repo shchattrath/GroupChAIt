@@ -9,6 +9,7 @@ public static class RoomErrorCodes
   public const string EpochClosed = "EPOCH_CLOSED";
   public const string IncompatibleVersion = "INCOMPATIBLE_VERSION";
   public const string InvalidArgument = "INVALID_ARGUMENT";
+  public const string ForbiddenRole = "FORBIDDEN_ROLE";
   public const string TooLarge = "TOO_LARGE";
   public const string IdempotencyConflict = "IDEMPOTENCY_CONFLICT";
   public const string UnknownEvent = "UNKNOWN_EVENT";

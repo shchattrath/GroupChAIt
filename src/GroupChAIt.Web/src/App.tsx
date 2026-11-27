@@ -5,7 +5,8 @@ import { AgentsView } from "./components/AgentsView";
 import { Avatar } from "./components/Avatars";
 import { HealthView } from "./components/HealthView";
 import { RoomView } from "./components/RoomView";
-import { useAppState, useToast } from "./components/common";
+import { Crown, leadFirst, useAppState, useToast } from "./components/common";
+import { ProfileProposalCard } from "./components/ProfileProposalCard";
 
 type Tab = "room" | "agents" | "health";
 const TABS: { id: Tab; label: string }[] = [
@@ -53,7 +54,7 @@ export function App() {
         {state && state.profiles.length > 0 ? (
           <div className="direct">
             <div className="rail-title">Direct Chats</div>
-            {state.profiles.map((p) => {
+            {leadFirst(state.profiles).map((p) => {
               const s = state.acpSessions?.find((a) => a.profileId === p.id);
               const ui = uiState(s?.status, s?.isWorking);
               const pending = s?.pendingPermissionCount ?? 0;
@@ -66,7 +67,10 @@ export function App() {
                   onClick={() => setChatId(p.id)}
                 >
                   <Avatar seed={p.id} accent={p.accent} size={24} />
-                  <span className="ellipsis grow">@{p.displayName}</span>
+                  <span className="ellipsis grow">
+                    @{p.displayName}
+                    {p.role === "lead" ? <Crown /> : null}
+                  </span>
                   {pending > 0 ? (
                     <span className="perm-badge" title={`${pending} permission request${pending === 1 ? "" : "s"} waiting`}>
                       !{pending > 1 ? pending : ""}
@@ -83,7 +87,23 @@ export function App() {
           {live ? "Live" : "Offline"}
         </span>
       </nav>
-      <main className="view" key={chatProfile ? `chat-${chatProfile.id}` : tab}>
+      <main className="view-col">
+        {state?.proposals?.some((p) => p.status === "pending") ? (
+          <div className="proposal-strip">
+            {state.proposals
+              .filter((p) => p.status === "pending")
+              .map((p) => (
+                <ProfileProposalCard
+                  key={p.id}
+                  proposal={p}
+                  defaultCwd={state.roster.find((r) => r.role === "lead" && r.cwd)?.cwd ?? state.roster.find((r) => r.cwd)?.cwd ?? ""}
+                  refresh={refresh}
+                  toast={show}
+                />
+              ))}
+          </div>
+        ) : null}
+        <div className="view" key={chatProfile ? `chat-${chatProfile.id}` : tab}>
         {!state ? (
           <div className="empty">{error ? `Can't reach the host: ${error}` : "Loading…"}</div>
         ) : chatProfile ? (
@@ -95,6 +115,7 @@ export function App() {
         ) : (
           <HealthView state={state} refresh={refresh} toast={show} />
         )}
+        </div>
       </main>
       {node}
     </div>

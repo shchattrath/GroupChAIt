@@ -343,6 +343,67 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         return;
       }
 
+      case ["proposals"] when method == "GET":
+        await WriteJsonAsync(response, 200, await _options.Profiles.ListPendingProposalsAsync(ct));
+        return;
+
+      case ["proposals", var id, "approve"] when method == "POST":
+        await ApproveProposalAsync(request, response, id, ct);
+        return;
+
+      case ["proposals", var id, "reject"] when method == "POST":
+      {
+        var proposal = await _options.Profiles.GetProposalAsync(id, ct);
+        if (proposal is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Proposal not found." });
+          return;
+        }
+
+        if (proposal.Status != "pending")
+        {
+          await WriteJsonAsync(response, 409, new { error = "Proposal is no longer pending." });
+          return;
+        }
+
+        proposal = await _options.Profiles.UpdateProposalStatusAsync(id, "rejected", ct);
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, new { proposal });
+        return;
+      }
+
+      case ["profiles", var id, "clear-temp"] when method == "POST":
+      {
+        _ = _options.ConfigWriter.GetPath(id);
+        var updated = await _options.Profiles.SetTempPromptAsync(id, null, ct);
+        if (updated is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Profile not found." });
+          return;
+        }
+
+        _options.Connections.UpdateProfile(updated);
+        _options.Connections.MarkInstructionsDirty(id);
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, new { profile = ProfileDto(updated) });
+        return;
+      }
+
+      case ["settings"] when method == "POST":
+      {
+        var body = await ReadBodyAsync<SettingsBody>(request, ct);
+        if (body.MaxActiveWorkers is not int maxActiveWorkers)
+        {
+          await WriteJsonAsync(response, 400, new { error = "maxActiveWorkers is required." });
+          return;
+        }
+
+        await _options.Profiles.SetMaxActiveWorkersAsync(maxActiveWorkers, ct);
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, new { maxActiveWorkers });
+        return;
+      }
+
       case ["room", "send"] when method == "POST":
         await SendAsync(response, await ReadBodyAsync<SendBody>(request, ct), ct);
         return;
@@ -476,6 +537,129 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     }
   }
 
+  private async Task ApproveProposalAsync(
+    HttpListenerRequest request,
+    HttpListenerResponse response,
+    string id,
+    CancellationToken ct)
+  {
+    var body = await ReadBodyAsync<ApproveBody>(request, ct);
+    var proposal = await _options.Profiles.GetProposalAsync(id, ct);
+    if (proposal is null)
+    {
+      await WriteJsonAsync(response, 404, new { error = "Proposal not found." });
+      return;
+    }
+
+    if (proposal.Status != "pending")
+    {
+      await WriteJsonAsync(response, 409, new { error = "Proposal is no longer pending." });
+      return;
+    }
+
+    var cwd = string.IsNullOrWhiteSpace(body.Cwd) ? null : body.Cwd;
+    if (cwd is not null && !AcpSessionManager.IsValidCwd(cwd))
+    {
+      await WriteJsonAsync(response, 400, new { error = "cwd must be an existing local directory." });
+      return;
+    }
+
+    var finalName = string.IsNullOrWhiteSpace(body.Name) ? proposal.ProposedName : body.Name;
+    var finalAccent = string.IsNullOrWhiteSpace(body.Accent) ? proposal.ProposedAccent : body.Accent;
+    var finalPrompt = string.IsNullOrWhiteSpace(body.Prompt) ? proposal.ProposedPrompt : body.Prompt;
+    var launched = false;
+    string? launchNotice = null;
+    AgentProfile profile;
+
+    if (proposal.Kind == "create")
+    {
+      var created = await _options.Profiles.CreateAsync(
+        new ProfileInput(finalName, finalAccent, finalPrompt),
+        ct);
+      try
+      {
+        await _options.ConfigWriter.WriteAsync(
+          created.Profile.Id,
+          _options.BridgePath,
+          created.RawToken,
+          ct);
+      }
+      catch
+      {
+        await _options.Profiles.DeleteAsync(created.Profile.Id, CancellationToken.None);
+        throw;
+      }
+
+      profile = created.Profile;
+      proposal = await _options.Profiles.UpdateProposalStatusAsync(id, "approved", ct) ?? proposal;
+      _options.RoomChanged.Pulse();
+
+      if (_options.Acp is not null && cwd is not null)
+      {
+        var maxActiveWorkers = await _options.Profiles.GetMaxActiveWorkersAsync(ct);
+        var activeWorkers = await CountActiveWorkersAsync(ct);
+        if (activeWorkers >= maxActiveWorkers)
+        {
+          launchNotice =
+            $"Active worker limit ({activeWorkers}/{maxActiveWorkers}) reached; profile saved without launching.";
+        }
+        else
+        {
+          try
+          {
+            await _options.Acp.StartAsync(profile.Id, cwd, body.AllowGroupChaitTool ?? false, ct);
+            launched = true;
+          }
+          catch (AcpSessionException error)
+          {
+            launchNotice = error.Message;
+          }
+        }
+      }
+    }
+    else
+    {
+      var targetId = proposal.TargetProfileId ?? "";
+      var target = await FindProfileAsync(targetId, ct);
+      if (target is null)
+      {
+        await WriteJsonAsync(response, 404, new { error = "Target profile not found." });
+        return;
+      }
+
+      var updated = proposal.Scope == "temporary"
+        ? await _options.Profiles.SetTempPromptAsync(targetId, finalPrompt, ct)
+        : await _options.Profiles.UpdateAsync(
+          targetId,
+          new ProfileInput(finalName, finalAccent, finalPrompt),
+          ct);
+      if (updated is null)
+      {
+        await WriteJsonAsync(response, 404, new { error = "Target profile not found." });
+        return;
+      }
+
+      profile = updated;
+      _options.Connections.UpdateProfile(updated);
+      _options.Connections.MarkInstructionsDirty(targetId);
+      proposal = await _options.Profiles.UpdateProposalStatusAsync(id, "approved", ct) ?? proposal;
+      _options.RoomChanged.Pulse();
+    }
+
+    await WriteJsonAsync(
+      response,
+      200,
+      new { proposal, profile = ProfileDto(profile), launched, launchNotice });
+  }
+
+  private async Task<int> CountActiveWorkersAsync(CancellationToken ct)
+  {
+    var leadIds = (await _options.Profiles.ListAsync(ct))
+      .Where(profile => profile.Role == ProfileRoles.Lead)
+      .Select(profile => profile.Id);
+    return _options.Acp?.CountActiveWorkers(leadIds) ?? 0;
+  }
+
   private async Task HandleAcpAsync(
     HttpListenerRequest request,
     HttpListenerResponse response,
@@ -510,6 +694,24 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         {
           await WriteJsonAsync(response, 400, new { error = "cwd must be an existing local directory." });
           return;
+        }
+
+        var profile = await FindProfileAsync(profileId, ct);
+        if (profile?.Role != ProfileRoles.Lead)
+        {
+          var maxActiveWorkers = await _options.Profiles.GetMaxActiveWorkersAsync(ct);
+          if (await CountActiveWorkersAsync(ct) >= maxActiveWorkers)
+          {
+            await WriteJsonAsync(
+              response,
+              409,
+              new
+              {
+                error =
+                  $"Active worker limit ({maxActiveWorkers}) reached. Stop a worker or raise the limit first."
+              });
+            return;
+          }
         }
 
         await WriteJsonAsync(
@@ -578,6 +780,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         profileId = item.Profile.Id,
         name = item.Profile.DisplayName,
         accent = item.Profile.Accent,
+        role = item.Profile.Role,
+        hasTempPrompt = !string.IsNullOrWhiteSpace(item.Profile.TempPrompt),
         cwd = item.Cwd,
         status = item.Status,
         responding = _options.Connections.IsResponding(item.Profile.Id),
@@ -587,7 +791,11 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       events,
       notes,
       mediaProviders = _options.MediaSearch?.GetStatuses() ?? [],
-      acpSessions = _options.Acp?.ListSummaries() ?? []
+      acpSessions = _options.Acp?.ListSummaries() ?? [],
+      proposals = await _options.Profiles.ListPendingProposalsAsync(ct),
+      maxActiveWorkers = await _options.Profiles.GetMaxActiveWorkersAsync(ct),
+      activeWorkerCount = _options.Acp?.CountActiveWorkers(
+        profiles.Where(profile => profile.Role == ProfileRoles.Lead).Select(profile => profile.Id)) ?? 0
     };
   }
 
@@ -600,6 +808,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       displayName = profile.DisplayName,
       accent = profile.Accent,
       personalityPrompt = profile.PersonalityPrompt,
+      role = profile.Role,
+      tempPrompt = profile.TempPrompt,
       promptUpdatedAt = profile.PromptUpdatedAt,
       createdAt = profile.CreatedAt,
       configPath = connection.ConfigPath,
@@ -1271,6 +1481,20 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   {
     public string? RequestId { get; set; }
     public string? OptionId { get; set; }
+  }
+
+  private sealed class ApproveBody
+  {
+    public string? Name { get; set; }
+    public string? Accent { get; set; }
+    public string? Prompt { get; set; }
+    public string? Cwd { get; set; }
+    public bool? AllowGroupChaitTool { get; set; }
+  }
+
+  private sealed class SettingsBody
+  {
+    public int? MaxActiveWorkers { get; set; }
   }
 
   private sealed class OpenBody
