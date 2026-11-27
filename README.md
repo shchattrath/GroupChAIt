@@ -30,6 +30,7 @@ See `docs/current-architecture.html` for the architecture snapshot.
 
 - Windows 11
 - .NET 10 SDK
+- Node.js 24 LTS and npm (web UI build and checks)
 - GitHub Copilot CLI 1.0 or later
 
 ## Run locally
@@ -44,6 +45,10 @@ dotnet run --project src\GroupChAIt.App
 
 The application is unpackaged for local development. No installer or release
 packaging is part of the current milestone.
+
+The web UI's **Appearance** controls offer Light/Dark/System modes and a custom
+accent, saved locally across restarts. See the
+[web README](src/GroupChAIt.Web/README.md#appearance) for behavior and checks.
 
 ## Copilot MCP connection
 

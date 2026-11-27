@@ -25,10 +25,16 @@ Vite + React 18 + TypeScript UI. Production output is hosted by `LocalWebApiServ
 
 Requires Node.js and npm.
 
+Use Node.js 24 LTS for the built-in TypeScript self-checks. Browser checks use
+Playwright; install its Chromium browser with `npx playwright install chromium`,
+or set `GROUPCHAIT_BROWSER_CHANNEL=msedge` to use an installed Microsoft Edge.
+
 ```powershell
 npm install
 npm run dev       # Vite dev server on http://localhost:5173
 npm run build     # tsc --noEmit && vite build -> dist/
+npm test          # validation, System mode, and accent contrast self-checks
+npm run test:browser # build and isolated browser interaction checks
 npm run preview   # serve the built dist/
 ```
 
@@ -37,3 +43,30 @@ npm run preview   # serve the built dist/
 - The App project copies `dist/` into `wwwroot/` on build, so run `npm run build` before `dotnet build` / `dotnet run`.
 
 `dist/` and `node_modules/` are generated and should not be committed.
+
+## Appearance
+
+Expand **Appearance** in the navigation to choose **Light**, **Dark**, or
+**System**. Pick a UI accent or enter a six-digit hex color, then select
+**Apply accent**. Applied changes take effect immediately without restarting room
+connections or discarding drafts. **Reset appearance** restores Light and the
+original indigo accent. System mode follows changes to the OS color scheme.
+
+The selected accent is kept as entered; text and focus colors use a
+contrast-adjusted shade for readability in each theme. Agent profile colors
+remain separate, with agent identity shown by avatars and accent decorations.
+Message names and mentions use the theme's readable text color.
+
+The host saves appearance to `%LOCALAPPDATA%\GroupChAIt\appearance.json` using
+an atomic file replacement. This survives the host's changing loopback port.
+Read failures show an explicit warning and temporarily use Light without
+overwriting the file. Failed saves keep the current appearance active and
+report that it was not saved; reset is an explicit replacement of the settings.
+The native WinUI title bar remains OS-themed.
+
+The browser checks serve the production web build with isolated demo data,
+not the live desktop room. Set `GROUPCHAIT_SCREENSHOT_DIR` to capture
+light/dark/custom-accent and permission-prompt PNGs. They check restart on a
+new origin, save/read failures, System changes, draft/editor retention,
+uninterrupted SSE, keyboard access, and narrow layout access. Native WebView2
+startup and Windows title-bar integration require a separate desktop check.

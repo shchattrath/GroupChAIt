@@ -9,9 +9,10 @@ export type {
   AppState,
 } from "./types";
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, {
     method,
+    signal,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -34,6 +35,9 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 const enc = encodeURIComponent;
 
 export const api = {
+  appearance: (signal?: AbortSignal) => call<unknown>("GET", "/api/settings/appearance", undefined, signal),
+  saveAppearance: (settings: import("./theme").AppearanceSettings) =>
+    call<unknown>("PUT", "/api/settings/appearance", settings, AbortSignal.timeout(5000)),
   state: () => call<AppState>("GET", "/api/state"),
   send: (body: string, targetProfileIds: string[], replyToEventId?: string) =>
     call<{ eventId: string }>("POST", "/api/room/send", { body, targetProfileIds, replyToEventId }),

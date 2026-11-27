@@ -27,7 +27,8 @@ public sealed record LocalWebApiOptions(
   bool HostReady = true,
   string? HostError = null,
   Func<string, Task>? OpenFolder = null,
-  AcpSessionManager? Acp = null);
+  AcpSessionManager? Acp = null,
+  string? AppearanceSettingsPath = null);
 
 // Loopback-only HTTP + SSE API and static file host for the WebView2 UI.
 public sealed class LocalWebApiServer : IAsyncDisposable
@@ -55,6 +56,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
 
   private readonly LocalWebApiOptions _options;
   private readonly string _wwwRoot;
+  private readonly AppearanceSettingsStore _appearance;
   private readonly CancellationTokenSource _stop = new();
   private HttpListener? _listener;
   private Task? _acceptLoop;
@@ -63,6 +65,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   {
     _options = options;
     _wwwRoot = Path.GetFullPath(options.WwwRoot);
+    _appearance = new AppearanceSettingsStore(options.AppearanceSettingsPath ??
+      Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.DbPath))!, "appearance.json"));
   }
 
   public string? BaseUrl { get; private set; }
@@ -236,6 +240,34 @@ public sealed class LocalWebApiServer : IAsyncDisposable
 
     switch (segments)
     {
+      case ["settings", "appearance"] when method is "GET" or "PUT":
+      {
+        AppearanceSettings? settings = null;
+        if (method == "PUT")
+        {
+          var body = await ReadBodyAsync<AppearanceBody>(request, ct);
+          settings = new AppearanceSettings(body.Mode ?? "", body.Accent ?? "");
+        }
+        try
+        {
+          var result = settings is null
+            ? await _appearance.ReadAsync(ct)
+            : await _appearance.WriteAsync(settings, ct);
+          await WriteJsonAsync(response, 200, result);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+          Console.Error.WriteLine(error);
+          await WriteJsonAsync(response, 500, new
+          {
+            error = method == "GET"
+              ? "Could not read appearance settings. Check the local appearance.json file or reset appearance."
+              : "Appearance was not saved. Check that the local application data directory is writable."
+          });
+        }
+        return;
+      }
+
       case ["state"] when method == "GET":
         await WriteJsonAsync(response, 200, await BuildStateAsync(ct));
         return;
@@ -1164,6 +1196,12 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       error is HttpListenerException or InvalidOperationException or ObjectDisposedException)
     {
     }
+  }
+
+  private sealed class AppearanceBody
+  {
+    public string? Mode { get; set; }
+    public string? Accent { get; set; }
   }
 
   private sealed class ProfileBody

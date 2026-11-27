@@ -112,7 +112,8 @@ internal sealed class LocalAppHost : IAsyncDisposable
       pipeName,
       GroupChAItPaths.DatabasePath,
       CopilotDoorbellExtensionInstaller.GetExtensionPath(),
-      Acp: _acp));
+      Acp: _acp,
+      AppearanceSettingsPath: GroupChAItPaths.AppearanceSettingsPath));
     _webServer.Start();
     WebUiUrl = _webServer.BaseUrl;
     IsReady = true;

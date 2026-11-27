@@ -99,6 +99,34 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   }
 
   [Fact]
+  public async Task AppearanceSettingsAreValidatedPersistedAndOriginProtected()
+  {
+    Assert.Equal("light", (await GetJsonAsync("/api/settings/appearance"))
+      .GetProperty("mode").GetString());
+    using var saved = await _http.PutAsJsonAsync(
+      "/api/settings/appearance", new { mode = "dark", accent = "#abcdef" });
+    Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+    Assert.Equal("#ABCDEF", (await GetJsonAsync("/api/settings/appearance"))
+      .GetProperty("accent").GetString());
+    using var invalid = await _http.PutAsJsonAsync(
+      "/api/settings/appearance", new { mode = "dark", accent = "red" });
+    Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    using var foreign = new HttpRequestMessage(HttpMethod.Put, "/api/settings/appearance");
+    foreign.Headers.Add("Origin", "http://evil.example");
+    foreign.Content = JsonContent.Create(new { mode = "light", accent = "#000000" });
+    using var rejected = await _http.SendAsync(foreign);
+    Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+    Assert.Equal("dark", (await GetJsonAsync("/api/settings/appearance"))
+      .GetProperty("mode").GetString());
+
+    await File.WriteAllTextAsync(Path.Combine(_root, "appearance.json"), "{");
+    using var corrupt = await _http.GetAsync("/api/settings/appearance");
+    Assert.Equal(HttpStatusCode.InternalServerError, corrupt.StatusCode);
+    Assert.Contains("Could not read appearance settings", await corrupt.Content.ReadAsStringAsync());
+    Assert.Equal("{", await File.ReadAllTextAsync(Path.Combine(_root, "appearance.json")));
+  }
+
+  [Fact]
   public async Task StateReportsHostAndEmptyRoom()
   {
     var state = await GetJsonAsync("/api/state");

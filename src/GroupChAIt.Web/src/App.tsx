@@ -6,6 +6,8 @@ import { Avatar } from "./components/Avatars";
 import { HealthView } from "./components/HealthView";
 import { RoomView } from "./components/RoomView";
 import { useAppState, useToast } from "./components/common";
+import { Appearance } from "./components/Appearance";
+import type { AppearanceSettings } from "./theme";
 
 type Tab = "room" | "agents" | "health";
 const TABS: { id: Tab; label: string }[] = [
@@ -16,7 +18,10 @@ const TABS: { id: Tab; label: string }[] = [
 
 const NO_DRAFT: AgentDraft = { draft: "", cwd: null, allowTool: false };
 
-export function App() {
+export function App({ initialAppearance, appearanceError }: {
+  initialAppearance: AppearanceSettings;
+  appearanceError: string | null;
+}) {
   const [tab, setTab] = useState<Tab>("room");
   const [chatId, setChatId] = useState<string | null>(null);
   const { state, error, live, refresh, version, acpVersions, onSnapshotUpdated } = useAppState(chatId);
@@ -78,6 +83,7 @@ export function App() {
             })}
           </div>
         ) : null}
+        <Appearance initial={initialAppearance} initialError={appearanceError} toast={show} />
         <span className={"live" + (live ? " on" : "")} title={live ? "Live" : "Reconnecting…"}>
           <i className="dot" />
           {live ? "Live" : "Offline"}
