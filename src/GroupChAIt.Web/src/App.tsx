@@ -7,6 +7,7 @@ import { HealthView } from "./components/HealthView";
 import { RoomView } from "./components/RoomView";
 import { Crown, leadFirst, useAppState, useToast } from "./components/common";
 import { ProfileProposalCard } from "./components/ProfileProposalCard";
+import { ArtifactWindow, type WindowPayload } from "./components/windows/ArtifactWindow";
 
 type Tab = "room" | "agents" | "health";
 const TABS: { id: Tab; label: string }[] = [
@@ -26,6 +27,7 @@ export function App() {
   const patchRoom = useCallback((p: Partial<RoomUi>) => setRoomUi((s) => ({ ...s, ...p })), []);
   const [drafts, setDrafts] = useState<Record<string, AgentDraft>>({});
   const patchDraft = useCallback((id: string, p: Partial<AgentDraft>) => setDrafts((d) => ({ ...d, [id]: { ...(d[id] ?? NO_DRAFT), ...p } })), []);
+  const [activeWindow, setActiveWindow] = useState<WindowPayload | null>(null);
   const chatProfile = chatId ? state?.profiles.find((p) => p.id === chatId) : undefined;
 
   return (
@@ -107,9 +109,9 @@ export function App() {
         {!state ? (
           <div className="empty">{error ? `Can't reach the host: ${error}` : "Loading…"}</div>
         ) : chatProfile ? (
-          <AgentChatView profile={chatProfile} state={state} version={version} acpVersion={acpVersions[chatProfile.id] ?? 0} saved={drafts[chatProfile.id] ?? NO_DRAFT} onSave={(p) => patchDraft(chatProfile.id, p)} onSnapshotUpdated={onSnapshotUpdated} refresh={refresh} toast={show} />
+<AgentChatView profile={chatProfile} state={state} version={version} acpVersion={acpVersions[chatProfile.id] ?? 0} saved={drafts[chatProfile.id] ?? NO_DRAFT} onSave={(p) => patchDraft(chatProfile.id, p)} onSnapshotUpdated={onSnapshotUpdated} onOpenWindow={setActiveWindow} refresh={refresh} toast={show} />
         ) : tab === "room" ? (
-          <RoomView ui={roomUi} onUi={patchRoom} state={state} refresh={refresh} toast={show} />
+<RoomView ui={roomUi} onUi={patchRoom} state={state} onOpenWindow={setActiveWindow} refresh={refresh} toast={show} />
         ) : tab === "agents" ? (
           <AgentsView state={state} refresh={refresh} toast={show} />
         ) : (
@@ -117,6 +119,7 @@ export function App() {
         )}
         </div>
       </main>
+      <ArtifactWindow payload={activeWindow} onClose={() => setActiveWindow(null)} onOpenWindow={setActiveWindow} onToast={show} />
       {node}
     </div>
   );

@@ -14,7 +14,8 @@ public sealed record AgentProfile(
   DateTimeOffset PromptUpdatedAt,
   DateTimeOffset CreatedAt,
   string Role = ProfileRoles.Worker,
-  string? TempPrompt = null)
+  string? TempPrompt = null,
+  bool AllowAllActions = false)
 {
   public string EffectivePrompt =>
     string.IsNullOrWhiteSpace(TempPrompt) ? PersonalityPrompt : TempPrompt;
@@ -44,4 +45,5 @@ public sealed record CreateProfileResult(
 public sealed record ProfileInput(
   string DisplayName,
   string Accent,
-  string PersonalityPrompt);
+  string PersonalityPrompt,
+  bool AllowAllActions = false);

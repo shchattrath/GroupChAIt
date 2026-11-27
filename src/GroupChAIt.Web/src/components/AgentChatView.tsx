@@ -3,6 +3,8 @@ import { api } from "../api";
 import type { AcpSessionSnapshot, AgentDraft, AppState, Profile } from "../types";
 import { Avatar } from "./Avatars";
 import { GitDrawer, errText, formatTime, shortPath } from "./common";
+import { ArtifactChips, type WindowPayload } from "./windows/ArtifactWindow";
+import { extractArtifacts } from "./windows/extractArtifacts";
 
 interface Props {
   profile: Profile;
@@ -12,6 +14,7 @@ interface Props {
   saved: AgentDraft;
   onSave: (p: Partial<AgentDraft>) => void;
   onSnapshotUpdated: (s: AcpSessionSnapshot) => void;
+  onOpenWindow: (payload: WindowPayload) => void;
   refresh: () => Promise<void>;
   toast: (text: string, error?: boolean) => void;
 }
@@ -28,11 +31,13 @@ export function uiState(status: string | undefined, isWorking: boolean | undefin
 
 const STATE_LABEL: Record<AgentUiState, string> = { stopped: "Stopped", starting: "Starting…", idle: "Idle", working: "Working…" };
 
-export function AgentChatView({ profile, state, version, acpVersion, saved, onSave, onSnapshotUpdated, refresh, toast }: Props) {
+export function AgentChatView({ profile, state, version, acpVersion, saved, onSave, onSnapshotUpdated, onOpenWindow, refresh, toast }: Props) {
   const [snap, setSnap] = useState<AcpSessionSnapshot | null>(null);
-  const { cwd: cwdInput, allowTool, draft } = saved;
+  const { cwd: cwdInput, allowTool, allowAll, draft } = saved;
+  const effectiveAllowAll = allowAll ?? profile.allowAllActions ?? false;
   const setCwdInput = (v: string) => onSave({ cwd: v });
   const setAllowTool = (v: boolean) => onSave({ allowTool: v });
+  const setAllowAll = (v: boolean) => onSave({ allowAll: v });
   const setDraft = (v: string) => onSave({ draft: v });
   const [startError, setStartError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -96,7 +101,7 @@ export function AgentChatView({ profile, state, version, acpVersion, saved, onSa
     setStarting(true);
     setStartError(null);
     try {
-      apply(await api.startAcpSession(id, dir, allowTool));
+      apply(await api.startAcpSession(id, dir, allowTool, effectiveAllowAll));
       stick.current = true;
       await refresh();
     } catch (e) {
@@ -148,9 +153,15 @@ export function AgentChatView({ profile, state, version, acpVersion, saved, onSa
         />
       </label>
       <label className="check">
-        <input type="checkbox" checked={allowTool} onChange={(e) => setAllowTool(e.target.checked)} />
+        <input type="checkbox" checked={effectiveAllowAll} onChange={(e) => setAllowAll(e.target.checked)} />
         <span>
-          Auto-approve <code>groupchait</code> room tool <span className="hint">(shell/file permissions stay manual)</span>
+          Allow all actions <span className="hint">(skips all tool, file, and shell approval prompts for this agent)</span>
+        </span>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={allowTool || effectiveAllowAll} disabled={effectiveAllowAll} onChange={(e) => setAllowTool(e.target.checked)} />
+        <span>
+          Auto-approve <code>groupchait</code> room tool <span className="hint">(other actions stay manual)</span>
         </span>
       </label>
       <button className="btn primary start" disabled={!canStart} onClick={() => void start()}>
@@ -263,6 +274,7 @@ export function AgentChatView({ profile, state, version, acpVersion, saved, onSa
                 );
               }
               const streaming = working && lastAssistant && i === messages.length - 1;
+              const artifacts = streaming ? [] : extractArtifacts(m.text, `@${profile.displayName}`);
               return (
                 <article key={m.id} className="bubble agent enter">
                   <Avatar seed={profile.id} accent={profile.accent} size={30} />
@@ -271,6 +283,7 @@ export function AgentChatView({ profile, state, version, acpVersion, saved, onSa
                       {m.text}
                       {streaming ? <span className="caret" aria-hidden="true" /> : null}
                     </div>
+                    <ArtifactChips artifacts={artifacts} onOpenWindow={onOpenWindow} />
                     <div className="muted small bubble-time">{formatTime(m.createdAt)}</div>
                   </div>
                 </article>

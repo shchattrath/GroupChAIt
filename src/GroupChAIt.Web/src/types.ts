@@ -9,8 +9,10 @@ export interface Profile {
   configExists: boolean;
   command: string;
   allowToolCommand: string;
+  allowAllCommand?: string;
   role?: "lead" | "worker";
   tempPrompt?: string | null;
+  allowAllActions?: boolean;
 }
 
 export interface ProfileProposal {
@@ -185,6 +187,7 @@ export interface ProfileInput {
   displayName: string;
   accent: string;
   personalityPrompt: string;
+  allowAllActions?: boolean;
 }
 
 export type AcpStatus = "starting" | "ready" | "stopped" | "error";
@@ -244,4 +247,5 @@ export interface AgentDraft {
   draft: string;
   cwd: string | null;
   allowTool: boolean;
+  allowAll?: boolean;
 }

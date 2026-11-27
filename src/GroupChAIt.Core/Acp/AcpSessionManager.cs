@@ -58,7 +58,8 @@ public sealed class AcpSessionManager(
     string profileId,
     string cwd,
     bool allowGroupChaitTool,
-    CancellationToken cancellationToken = default)
+    CancellationToken cancellationToken = default,
+    bool? allowAllActions = null)
   {
     ObjectDisposedException.ThrowIf(_disposed, this);
     if (!IsValidCwd(cwd))
@@ -67,11 +68,16 @@ public sealed class AcpSessionManager(
     }
 
     var configPath = configWriter.GetPath(profileId);
-    if (!(await profiles.ListAsync(cancellationToken).ConfigureAwait(false))
-      .Any(profile => profile.Id == profileId))
-    {
+    var profile = (await profiles.ListAsync(cancellationToken).ConfigureAwait(false))
+      .FirstOrDefault(item => item.Id == profileId) ??
       throw new AcpSessionException("Profile not found.", AcpErrorKind.NotFound);
-    }
+
+    var effectiveAllowAll = allowAllActions ?? profile.AllowAllActions;
+    var permissionMode = effectiveAllowAll
+      ? AgentPermissionMode.AllowAllActions
+      : allowGroupChaitTool
+        ? AgentPermissionMode.AllowRoomTool
+        : AgentPermissionMode.Manual;
 
     if (!File.Exists(configPath))
     {
@@ -107,7 +113,7 @@ public sealed class AcpSessionManager(
         cancellationToken,
         session.Stop.Token);
       timeout.CancelAfter(StartTimeout);
-      await LaunchAsync(session, executable, configPath, allowGroupChaitTool, timeout.Token)
+      await LaunchAsync(session, executable, configPath, permissionMode, timeout.Token)
         .ConfigureAwait(false);
     }
     catch (Exception error) when (error is not OutOfMemoryException)
@@ -413,7 +419,7 @@ public sealed class AcpSessionManager(
     AcpSession session,
     string executable,
     string configPath,
-    bool allowGroupChaitTool,
+    AgentPermissionMode permissionMode,
     CancellationToken ct)
   {
     var info = new ProcessStartInfo(executable)
@@ -433,10 +439,9 @@ public sealed class AcpSessionManager(
       info.ArgumentList.Add(arg);
     }
 
-    if (allowGroupChaitTool)
+    foreach (var arg in configWriter.GetPermissionArgs(permissionMode))
     {
-      info.ArgumentList.Add("--allow-tool");
-      info.ArgumentList.Add("groupchait");
+      info.ArgumentList.Add(arg);
     }
 
     Process process;

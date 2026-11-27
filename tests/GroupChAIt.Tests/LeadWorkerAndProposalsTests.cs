@@ -315,6 +315,22 @@ public sealed class LeadWorkerAndProposalsTests : IDisposable
     var rejectRes = await http.PostAsync($"/api/proposals/{rejectProp.Id}/reject", null);
     Assert.Equal(HttpStatusCode.OK, rejectRes.StatusCode);
     Assert.Empty(await profiles.ListPendingProposalsAsync());
+
+    // Per-agent AllowAllActions persists through PUT /api/profiles/{id} and translates via adapter.
+    var updateAllowAll = await http.PutAsJsonAsync(
+      $"/api/profiles/{worker.Id}",
+      new
+      {
+        displayName = worker.DisplayName,
+        accent = worker.Accent,
+        personalityPrompt = worker.PersonalityPrompt,
+        allowAllActions = true
+      });
+    Assert.Equal(HttpStatusCode.OK, updateAllowAll.StatusCode);
+    var updatedWorker = (await profiles.ListAsync()).Single(p => p.Id == worker.Id);
+    Assert.True(updatedWorker.AllowAllActions);
+    Assert.Equal(["--allow-all"], configWriter.GetPermissionArgs(AgentPermissionMode.AllowAllActions));
+    Assert.Empty(configWriter.GetPermissionArgs(AgentPermissionMode.Manual));
   }
 
   private static PipeCommand Cmd(object payload)

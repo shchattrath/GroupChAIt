@@ -4,11 +4,14 @@ import type { AppState, MediaSearchItem, MediaSearchResult, RoomEvent, RoomUi } 
 import { AttachmentList } from "./attachments/AttachmentList";
 import { Avatar } from "./Avatars";
 import { ConfirmButton, Crown, GitDrawer, StatusPill, errText, formatTime, leadFirst, shortPath } from "./common";
+import { ArtifactChips, type WindowPayload } from "./windows/ArtifactWindow";
+import { extractArtifacts } from "./windows/extractArtifacts";
 
 interface Props {
   state: AppState;
   ui: RoomUi;
   onUi: (p: Partial<RoomUi>) => void;
+  onOpenWindow: (payload: WindowPayload) => void;
   refresh: () => Promise<void>;
   toast: (text: string, error?: boolean) => void;
 }
@@ -35,7 +38,7 @@ function Body({ text, accents }: { text: string; accents: Map<string, string> })
   );
 }
 
-export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
+export function RoomView({ state, ui, onUi, onOpenWindow, refresh, toast }: Props) {
   const { roster, events, notes, roomPaused, pausedProfileIds } = state;
   const { notesOpen, target, draft, noteKey, noteText } = ui;
   const setNotesOpen = (f: (v: boolean) => boolean) => onUi({ notesOpen: f(notesOpen) });
@@ -283,7 +286,7 @@ export function RoomView({ state, ui, onUi, refresh, toast }: Props) {
         >
           {shown.length === 0 ? <div className="empty">Quiet in here. Say hi to your agents below.</div> : null}
           {shown.map((ev) => (
-            <Message key={ev.eventId} ev={ev} accents={accents} reply={ev.replyToEventId ? byEvent.get(ev.replyToEventId) : undefined} fresh={ev.cursor > (baseline.current ?? 0)} picking={openPickerEventId === ev.eventId} onPicking={(open) => setOpenPickerEventId(open ? ev.eventId : null)} onCwd={setGitCwd} onReact={(id, emoji) => void run(() => api.reactToEvent(id, emoji))} />
+            <Message key={ev.eventId} ev={ev} accents={accents} reply={ev.replyToEventId ? byEvent.get(ev.replyToEventId) : undefined} fresh={ev.cursor > (baseline.current ?? 0)} picking={openPickerEventId === ev.eventId} onPicking={(open) => setOpenPickerEventId(open ? ev.eventId : null)} onCwd={setGitCwd} onOpenWindow={onOpenWindow} onReact={(id, emoji) => void run(() => api.reactToEvent(id, emoji))} />
           ))}
         </div>
 
@@ -395,9 +398,10 @@ function Reactions({ ev, onReact }: { ev: RoomEvent; onReact: (eventId: string, 
   );
 }
 
-function Message({ ev, accents, reply, fresh, picking, onPicking, onCwd, onReact }: { ev: RoomEvent; accents: Map<string, string>; reply?: RoomEvent; fresh: boolean; picking: boolean; onPicking: (open: boolean) => void; onCwd: (cwd: string) => void; onReact: (eventId: string, emoji: string) => void }) {
+function Message({ ev, accents, reply, fresh, picking, onPicking, onCwd, onOpenWindow, onReact }: { ev: RoomEvent; accents: Map<string, string>; reply?: RoomEvent; fresh: boolean; picking: boolean; onPicking: (open: boolean) => void; onCwd: (cwd: string) => void; onOpenWindow: (payload: WindowPayload) => void; onReact: (eventId: string, emoji: string) => void }) {
   const accent = ev.authorAccent ?? "#6366F1";
   const human = ev.authorKind === "human";
+  const artifacts = useMemo(() => extractArtifacts(ev.body, human ? ev.authorName : `@${ev.authorName}`), [ev.body, ev.authorName, human]);
   return (
     <article className={"msg" + (fresh ? " enter" : "") + (ev.kind === "ping" ? " ping" : "")} style={{ "--accent": accent } as CSSProperties}>
       <Avatar seed={ev.authorProfileId ?? ev.authorName} accent={accent} size={34} />
@@ -437,6 +441,7 @@ function Message({ ev, accents, reply, fresh, picking, onPicking, onCwd, onReact
             <Body text={ev.body} accents={accents} />
           </div>
         ) : null}
+        <ArtifactChips artifacts={artifacts} onOpenWindow={onOpenWindow} />
         <AttachmentList attachments={ev.attachments} />
         <Reactions ev={ev} onReact={onReact} />
         {ev.targets.length > 0 ? (

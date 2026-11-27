@@ -109,6 +109,15 @@ public sealed partial class SqliteProfileRepository(string databasePath)
         cancellationToken);
     }
 
+    if (!columns.Contains("allow_all_actions"))
+    {
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE profiles ADD COLUMN allow_all_actions INTEGER NOT NULL DEFAULT 0;",
+        cancellationToken);
+    }
+
     await ExecuteAsync(
       connection,
       transaction,
@@ -176,7 +185,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at, role, temp_prompt
+             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions
       FROM profiles
       WHERE deleted_at IS NULL
       ORDER BY display_name COLLATE NOCASE;
@@ -214,7 +223,9 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       normalized.PersonalityPrompt,
       now,
       now,
-      role);
+      role,
+      null,
+      normalized.AllowAllActions);
 
     await using var connection = await OpenAsync(cancellationToken);
     await using var command = connection.CreateCommand();
@@ -222,15 +233,16 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       """
       INSERT INTO profiles (
         id, display_name, accent, personality_prompt,
-        prompt_updated_at, token_hash, created_at, deleted_at, role
+        prompt_updated_at, token_hash, created_at, deleted_at, role, allow_all_actions
       )
       VALUES (
         $id, $displayName, $accent, $prompt,
-        $promptUpdatedAt, $tokenHash, $createdAt, NULL, $role
+        $promptUpdatedAt, $tokenHash, $createdAt, NULL, $role, $allowAllActions
       );
       """;
     Add(command, "$id", profile.Id);
     Add(command, "$role", role);
+    Add(command, "$allowAllActions", profile.AllowAllActions ? 1 : 0);
     Add(command, "$displayName", profile.DisplayName);
     Add(command, "$accent", profile.Accent);
     Add(command, "$prompt", profile.PersonalityPrompt);
@@ -267,7 +279,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       SET display_name = $displayName,
           accent = $accent,
           personality_prompt = $prompt,
-          prompt_updated_at = $promptUpdatedAt
+          prompt_updated_at = $promptUpdatedAt,
+          allow_all_actions = $allowAllActions
       WHERE id = $id AND deleted_at IS NULL;
       """;
     Add(command, "$id", profileId);
@@ -275,6 +288,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     Add(command, "$accent", normalized.Accent);
     Add(command, "$prompt", normalized.PersonalityPrompt);
     Add(command, "$promptUpdatedAt", Format(updatedAt));
+    Add(command, "$allowAllActions", normalized.AllowAllActions ? 1 : 0);
 
     try
     {
@@ -347,7 +361,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at, role, temp_prompt
+             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions
       FROM profiles
       WHERE token_hash = $tokenHash AND deleted_at IS NULL
       LIMIT 1;
@@ -671,7 +685,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
         "Personality prompt must contain between 1 and 16384 characters.");
     }
 
-    return new ProfileInput(displayName, accent, prompt);
+    return new ProfileInput(displayName, accent, prompt, input.AllowAllActions);
   }
 
   private static AgentProfile ReadProfile(SqliteDataReader reader)
@@ -684,7 +698,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       DateTimeOffset.Parse(reader.GetString(4), CultureInfo.InvariantCulture),
       DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture),
       reader.GetString(6),
-      reader.IsDBNull(7) ? null : reader.GetString(7));
+      reader.IsDBNull(7) ? null : reader.GetString(7),
+      reader.GetInt64(8) != 0);
   }
 
   private static async Task<AgentProfile?> ReadAsync(
@@ -696,7 +711,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at, role, temp_prompt
+             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions
       FROM profiles
       WHERE id = $id AND deleted_at IS NULL;
       """;

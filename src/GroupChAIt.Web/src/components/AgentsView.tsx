@@ -81,6 +81,7 @@ function Editor({ profile, profiles, refresh, toast, onSaved, onDeleted }: { pro
   const [name, setName] = useState(profile?.displayName ?? "");
   const [accent, setAccent] = useState(profile?.accent ?? SWATCHES[0] ?? "#6366F1");
   const [prompt, setPrompt] = useState(profile?.personalityPrompt ?? "");
+  const [allowAllActions, setAllowAllActions] = useState(profile?.allowAllActions ?? false);
   const [avatar, setAvatar] = useState<AvatarId>(getAvatarId(profile?.id ?? "new"));
   const [busy, setBusy] = useState(false);
 
@@ -103,7 +104,7 @@ function Editor({ profile, profiles, refresh, toast, onSaved, onDeleted }: { pro
     if (!valid || busy) return;
     setBusy(true);
     try {
-      const input = { displayName: cleanName, accent: accent.toUpperCase(), personalityPrompt: prompt.trim() };
+      const input = { displayName: cleanName, accent: accent.toUpperCase(), personalityPrompt: prompt.trim(), allowAllActions };
       const res = profile ? await api.updateProfile(profile.id, input) : await api.createProfile(input);
       setAvatarId(res.profile.id, avatar);
       await refresh();
@@ -179,6 +180,13 @@ function Editor({ profile, profiles, refresh, toast, onSaved, onDeleted }: { pro
         <span className={"hint" + (prompt && !promptOk ? " error-text" : "")}>{prompt.length.toLocaleString()} / 16,384</span>
       </label>
 
+      <label className="check">
+        <input type="checkbox" checked={allowAllActions} onChange={(e) => setAllowAllActions(e.target.checked)} />
+        <span>
+          Allow all actions <span className="muted small">(auto-approves tool, file, and shell actions for this agent)</span>
+        </span>
+      </label>
+
       <div className="row">
         <button className="btn primary" disabled={!valid || busy} onClick={() => void save()}>
           {profile ? "Save" : "Create agent"}
@@ -208,7 +216,11 @@ function Editor({ profile, profiles, refresh, toast, onSaved, onDeleted }: { pro
 function ConnectionCard({ profile, refresh, toast }: { profile: Profile; refresh: () => Promise<void>; toast: Props["toast"] }) {
   const [allowTool, setAllowTool] = useState(false);
   const [inspect, setInspect] = useState<ConfigInspect | null>(null);
-  const command = allowTool ? profile.allowToolCommand : profile.command;
+  const command = profile.allowAllActions && profile.allowAllCommand
+    ? profile.allowAllCommand
+    : allowTool
+      ? profile.allowToolCommand
+      : profile.command;
 
   const copy = async (text: string, what: string) => toast((await copyText(text)) ? `${what} copied` : "Copy failed", false);
 

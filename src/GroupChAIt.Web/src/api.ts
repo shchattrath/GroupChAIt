@@ -63,7 +63,7 @@ export const api = {
     call<{ profile: Profile; connection: Connection }>("PUT", `/api/profiles/${enc(id)}`, input),
   deleteProfile: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/profiles/${enc(id)}`),
   proposals: () => call<ProfileProposal[]>("GET", "/api/proposals"),
-  approveProposal: (id: string, body: { name?: string; accent?: string; prompt?: string; cwd?: string; allowGroupChaitTool?: boolean }) =>
+  approveProposal: (id: string, body: { name?: string; accent?: string; prompt?: string; cwd?: string; allowGroupChaitTool?: boolean; allowAllActions?: boolean }) =>
     call<{ proposal: ProfileProposal; profile: Profile; launched: boolean; launchNotice: string | null }>("POST", `/api/proposals/${enc(id)}/approve`, body),
   rejectProposal: (id: string) => call<{ proposal: ProfileProposal }>("POST", `/api/proposals/${enc(id)}/reject`),
   clearTempPrompt: (id: string) => call<{ profile: Profile }>("POST", `/api/profiles/${enc(id)}/clear-temp`),
@@ -71,8 +71,8 @@ export const api = {
   regenerate: (id: string) => call<{ profile: Profile; connection: Connection }>("POST", `/api/profiles/${enc(id)}/regenerate`),
   config: (id: string) => call<ConfigInspect>("GET", `/api/profiles/${enc(id)}/config`),
   getAcpSession: (profileId: string) => call<AcpSessionSnapshot>("GET", `/api/acp/${enc(profileId)}`),
-  startAcpSession: (profileId: string, cwd: string, allowGroupChaitTool: boolean) =>
-    call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/start`, { cwd, allowGroupChaitTool }),
+  startAcpSession: (profileId: string, cwd: string, allowGroupChaitTool: boolean, allowAllActions?: boolean) =>
+    call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/start`, { cwd, allowGroupChaitTool, allowAllActions }),
   sendAcpPrompt: (profileId: string, text: string) => call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/prompt`, { text }),
   resolveAcpPermission: (profileId: string, requestId: string, optionId?: string | null) =>
     call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/permission`, { requestId, optionId: optionId ?? null }),

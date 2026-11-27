@@ -574,7 +574,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     if (proposal.Kind == "create")
     {
       var created = await _options.Profiles.CreateAsync(
-        new ProfileInput(finalName, finalAccent, finalPrompt),
+        new ProfileInput(finalName, finalAccent, finalPrompt, body.AllowAllActions == true),
         ct);
       try
       {
@@ -607,7 +607,12 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         {
           try
           {
-            await _options.Acp.StartAsync(profile.Id, cwd, body.AllowGroupChaitTool ?? false, ct);
+            await _options.Acp.StartAsync(
+              profile.Id,
+              cwd,
+              body.AllowGroupChaitTool ?? false,
+              ct,
+              body.AllowAllActions);
             launched = true;
           }
           catch (AcpSessionException error)
@@ -631,7 +636,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         ? await _options.Profiles.SetTempPromptAsync(targetId, finalPrompt, ct)
         : await _options.Profiles.UpdateAsync(
           targetId,
-          new ProfileInput(finalName, finalAccent, finalPrompt),
+          new ProfileInput(finalName, finalAccent, finalPrompt, target.AllowAllActions),
           ct);
       if (updated is null)
       {
@@ -717,7 +722,12 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         await WriteJsonAsync(
           response,
           200,
-          await acp.StartAsync(profileId, body.Cwd!, body.AllowGroupChaitTool == true, ct));
+          await acp.StartAsync(
+            profileId,
+            body.Cwd!,
+            body.AllowGroupChaitTool == true,
+            ct,
+            body.AllowAllActions));
         return;
       }
 
@@ -810,12 +820,14 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       personalityPrompt = profile.PersonalityPrompt,
       role = profile.Role,
       tempPrompt = profile.TempPrompt,
+      allowAllActions = profile.AllowAllActions,
       promptUpdatedAt = profile.PromptUpdatedAt,
       createdAt = profile.CreatedAt,
       configPath = connection.ConfigPath,
       configExists = File.Exists(connection.ConfigPath),
       command = connection.Command,
-      allowToolCommand = AllowToolCommand(connection.Command)
+      allowToolCommand = _options.ConfigWriter.FormatCommand(profile.Id, AgentPermissionMode.AllowRoomTool),
+      allowAllCommand = _options.ConfigWriter.FormatCommand(profile.Id, AgentPermissionMode.AllowAllActions)
     };
   }
 
@@ -830,15 +842,11 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         configPath = connection.ConfigPath,
         configExists = File.Exists(connection.ConfigPath),
         command = connection.Command,
-        allowToolCommand = AllowToolCommand(connection.Command),
+        allowToolCommand = _options.ConfigWriter.FormatCommand(profile.Id, AgentPermissionMode.AllowRoomTool),
+        allowAllCommand = _options.ConfigWriter.FormatCommand(profile.Id, AgentPermissionMode.AllowAllActions),
         clientKind = connection.ClientKind
       }
     };
-  }
-
-  private static string AllowToolCommand(string command)
-  {
-    return command + " --allow-tool \"groupchait\"";
   }
 
   private async Task<AgentProfile?> FindProfileAsync(string id, CancellationToken ct)
@@ -876,7 +884,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       configPath = connection.ConfigPath,
       exists,
       command = connection.Command,
-      allowToolCommand = AllowToolCommand(connection.Command),
+      allowToolCommand = _options.ConfigWriter.FormatCommand(id, AgentPermissionMode.AllowRoomTool),
+      allowAllCommand = _options.ConfigWriter.FormatCommand(id, AgentPermissionMode.AllowAllActions),
       redactedJson = redacted
     };
   }
@@ -1371,7 +1380,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     return new ProfileInput(
       body.DisplayName ?? "",
       body.Accent ?? "",
-      body.PersonalityPrompt ?? "");
+      body.PersonalityPrompt ?? "",
+      body.AllowAllActions == true);
   }
 
   private static async Task<T> ReadBodyAsync<T>(HttpListenerRequest request, CancellationToken ct)
@@ -1438,6 +1448,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     public string? DisplayName { get; set; }
     public string? Accent { get; set; }
     public string? PersonalityPrompt { get; set; }
+    public bool? AllowAllActions { get; set; }
   }
 
   private sealed class SendBody
@@ -1470,6 +1481,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   {
     public string? Cwd { get; set; }
     public bool? AllowGroupChaitTool { get; set; }
+    public bool? AllowAllActions { get; set; }
   }
 
   private sealed class AcpPromptBody
@@ -1490,6 +1502,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     public string? Prompt { get; set; }
     public string? Cwd { get; set; }
     public bool? AllowGroupChaitTool { get; set; }
+    public bool? AllowAllActions { get; set; }
   }
 
   private sealed class SettingsBody

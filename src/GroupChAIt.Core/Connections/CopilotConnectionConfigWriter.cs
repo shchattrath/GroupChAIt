@@ -2,6 +2,17 @@ using System.Text.Json;
 
 namespace GroupChAIt.Core.Connections;
 
+/// <summary>
+/// Platform-agnostic permission level for an agent session; each CLI adapter translates
+/// these into its own native CLI flags.
+/// </summary>
+public enum AgentPermissionMode
+{
+  Manual,
+  AllowRoomTool,
+  AllowAllActions
+}
+
 public sealed class CopilotConnectionConfigWriter(string configDirectory)
 {
   public const string ClientKind = "copilot-cli";
@@ -71,6 +82,27 @@ public sealed class CopilotConnectionConfigWriter(string configDirectory)
       path,
       $"copilot --experimental --additional-mcp-config \"@{path}\"",
       ClientKind);
+  }
+
+  public IReadOnlyList<string> GetPermissionArgs(AgentPermissionMode mode)
+  {
+    return mode switch
+    {
+      AgentPermissionMode.AllowAllActions => ["--allow-all"],
+      AgentPermissionMode.AllowRoomTool => ["--allow-tool", "groupchait"],
+      _ => []
+    };
+  }
+
+  public string FormatCommand(string profileId, AgentPermissionMode mode)
+  {
+    var baseCommand = Describe(profileId).Command;
+    return mode switch
+    {
+      AgentPermissionMode.AllowAllActions => $"{baseCommand} --allow-all",
+      AgentPermissionMode.AllowRoomTool => $"{baseCommand} --allow-tool \"groupchait\"",
+      _ => baseCommand
+    };
   }
 
   public void Delete(string profileId)

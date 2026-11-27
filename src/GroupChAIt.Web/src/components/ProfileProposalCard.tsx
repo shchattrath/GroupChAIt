@@ -42,6 +42,7 @@ export function ProfileProposalCard({ proposal: p, defaultCwd, refresh, toast }:
   const [prompt, setPrompt] = useState(p.proposedPrompt);
   const [cwd, setCwd] = useState(defaultCwd);
   const [allowTool, setAllowTool] = useState(false);
+  const [allowAll, setAllowAll] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const isCreate = p.kind === "create";
@@ -74,6 +75,7 @@ export function ProfileProposalCard({ proposal: p, defaultCwd, refresh, toast }:
       if (isCreate) {
         if (cwd.trim()) body.cwd = cwd.trim();
         if (allowTool) body.allowGroupChaitTool = true;
+        if (allowAll) body.allowAllActions = true;
       }
       const res = await api.approveProposal(p.id, body);
       toast(res.launchNotice ?? "Proposal approved");
@@ -139,7 +141,11 @@ export function ProfileProposalCard({ proposal: p, defaultCwd, refresh, toast }:
             <>
               <input className="input mono" value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="Working directory (optional, launches the worker)" spellCheck={false} aria-label="Working directory" />
               <label className="check">
-                <input type="checkbox" checked={allowTool} onChange={(e) => setAllowTool(e.target.checked)} />
+                <input type="checkbox" checked={allowAll} onChange={(e) => setAllowAll(e.target.checked)} />
+                <span>Allow all actions</span>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={allowTool || allowAll} disabled={allowAll} onChange={(e) => setAllowTool(e.target.checked)} />
                 <span>Allow groupchait tool</span>
               </label>
             </>
