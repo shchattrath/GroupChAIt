@@ -17,13 +17,15 @@ Treating every agent as a flat peer creates two productivity bottlenecks:
 Introduce a two-tier hierarchy on `AgentProfile` while keeping the existing Room,
 Direct Chats, and Agents screens largely unchanged:
 
-- **Lead Agent** *(working name: Host Agent)* — The single primary agent the user
-  interacts with day to day (first-run setup flow deferred past MVP). Owns task
-  intake, selects or adapts workers for a task, and leads the room when the user
-  steps away. Its name is **user-customizable** (future releases will add richer
-  Lead-specific customization; for now it edits like a regular agent), displays a
-  **crown (`👑`)** next to its name, and cannot be deleted (the Delete button is
-  disabled/greyed out with a hover tooltip: *"The host agent cannot be deleted."*).
+- **Lead Agent** *(default name: **Quixote**, user-customizable)* — The single
+  primary agent the user interacts with day to day (first-run setup flow deferred
+  past MVP). Owns task intake, selects or adapts workers for a task, and leads the
+  room when the user steps away. Characterized as a **sketched grey owl with a
+  pastel yellow crown and wand** (see [07 — Appearance](07-appearance.md)). Future
+  releases will add richer Lead-specific customization; for now it edits like a
+  regular agent, displays a **crown (`👑`)** next to its name, and cannot be deleted
+  (the Delete button is disabled/greyed out with a hover tooltip: *"The host agent
+  cannot be deleted."*).
 - **Worker Agents** — Specialist agents (the existing profile model) that execute
   scoped tasks, communicate in the shared room, and remain directly inspectable via
   Direct Chats and Git diffs.

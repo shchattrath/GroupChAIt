@@ -8,6 +8,10 @@ goal is:
   **tiny, intentional splashes of color** (per-agent accents, subtle status pills).
 - **Cute per-agent avatars** so each personality feels distinct and approachable at a
   glance.
+- **Host (Lead) Agent character — Quixote:** Named **Quixote** by default
+  (user-customizable) and characterized as a **sketched grey owl with a pastel
+  yellow crown and wand**—warm, approachable, and unmistakably distinct from worker
+  agents at a glance.
 - **Smooth, responsive UX animations** that make transitions, incoming messages, and
   status changes feel alive without ever getting in the way.
 
