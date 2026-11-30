@@ -137,6 +137,15 @@ public sealed partial class SqliteProfileRepository(string databasePath)
         cancellationToken);
     }
 
+    if (!columns.Contains("working_directory"))
+    {
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE profiles ADD COLUMN working_directory TEXT NULL;",
+        cancellationToken);
+    }
+
     await ExecuteAsync(
       connection,
       transaction,
@@ -205,7 +214,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       """
       SELECT id, display_name, accent, personality_prompt,
              prompt_updated_at, created_at, role, temp_prompt, allow_all_actions,
-             quixote_system_prompt, quixote_role, quixote_instructions
+             quixote_system_prompt, quixote_role, quixote_instructions,
+             working_directory
       FROM profiles
       WHERE deleted_at IS NULL
       ORDER BY display_name COLLATE NOCASE;
@@ -245,7 +255,9 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       now,
       role,
       null,
-      normalized.AllowAllActions);
+      normalized.AllowAllActions,
+      null,
+      normalized.WorkingDirectory);
 
     await using var connection = await OpenAsync(cancellationToken);
     await using var command = connection.CreateCommand();
@@ -253,11 +265,13 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       """
       INSERT INTO profiles (
         id, display_name, accent, personality_prompt,
-        prompt_updated_at, token_hash, created_at, deleted_at, role, allow_all_actions
+          prompt_updated_at, token_hash, created_at, deleted_at, role, allow_all_actions,
+          working_directory
       )
       VALUES (
         $id, $displayName, $accent, $prompt,
-        $promptUpdatedAt, $tokenHash, $createdAt, NULL, $role, $allowAllActions
+        $promptUpdatedAt, $tokenHash, $createdAt, NULL, $role, $allowAllActions,
+        $workingDirectory
       );
       """;
     Add(command, "$id", profile.Id);
@@ -269,6 +283,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     Add(command, "$promptUpdatedAt", Format(profile.PromptUpdatedAt));
     Add(command, "$tokenHash", ProfileToken.Hash(rawToken));
     Add(command, "$createdAt", Format(profile.CreatedAt));
+    Add(command, "$workingDirectory", normalized.WorkingDirectory);
 
     try
     {
@@ -300,7 +315,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
           accent = $accent,
           personality_prompt = $prompt,
           prompt_updated_at = $promptUpdatedAt,
-          allow_all_actions = $allowAllActions
+          allow_all_actions = $allowAllActions,
+          working_directory = COALESCE($workingDirectory, working_directory)
       WHERE id = $id AND deleted_at IS NULL;
       """;
     Add(command, "$id", profileId);
@@ -309,6 +325,7 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     Add(command, "$prompt", normalized.PersonalityPrompt);
     Add(command, "$promptUpdatedAt", Format(updatedAt));
     Add(command, "$allowAllActions", normalized.AllowAllActions ? 1 : 0);
+    Add(command, "$workingDirectory", normalized.WorkingDirectory);
 
     try
     {
@@ -382,7 +399,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       """
       SELECT id, display_name, accent, personality_prompt,
              prompt_updated_at, created_at, role, temp_prompt, allow_all_actions,
-             quixote_system_prompt, quixote_role, quixote_instructions
+             quixote_system_prompt, quixote_role, quixote_instructions,
+             working_directory
       FROM profiles
       WHERE token_hash = $tokenHash AND deleted_at IS NULL
       LIMIT 1;
@@ -746,7 +764,16 @@ public sealed partial class SqliteProfileRepository(string databasePath)
         "Personality prompt must contain between 1 and 16384 characters.");
     }
 
-    return new ProfileInput(displayName, accent, prompt, input.AllowAllActions);
+    var workingDirectory = string.IsNullOrWhiteSpace(input.WorkingDirectory)
+      ? null
+      : Path.GetFullPath(input.WorkingDirectory.Trim());
+    if (workingDirectory is not null &&
+      (!Directory.Exists(workingDirectory) || workingDirectory.StartsWith(@"\\", StringComparison.Ordinal)))
+    {
+      throw new ProfileValidationException("Working directory must be an existing local directory.");
+    }
+
+    return new ProfileInput(displayName, accent, prompt, input.AllowAllActions, workingDirectory);
   }
 
   private static AgentProfile ReadProfile(SqliteDataReader reader)
@@ -766,7 +793,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
         : new AgentFraming(
           reader.GetString(9),
           reader.IsDBNull(10) ? null : reader.GetString(10),
-          reader.IsDBNull(11) ? null : reader.GetString(11)));
+          reader.IsDBNull(11) ? null : reader.GetString(11)),
+      reader.IsDBNull(12) ? null : reader.GetString(12));
   }
 
   private static async Task<AgentProfile?> ReadAsync(
@@ -779,7 +807,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       """
       SELECT id, display_name, accent, personality_prompt,
              prompt_updated_at, created_at, role, temp_prompt, allow_all_actions,
-             quixote_system_prompt, quixote_role, quixote_instructions
+             quixote_system_prompt, quixote_role, quixote_instructions,
+             working_directory
       FROM profiles
       WHERE id = $id AND deleted_at IS NULL;
       """;

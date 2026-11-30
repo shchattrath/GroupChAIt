@@ -58,6 +58,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   private readonly LocalWebApiOptions _options;
   private readonly string _wwwRoot;
   private readonly CancellationTokenSource _stop = new();
+  private long _eventSequence;
   private HttpListener? _listener;
   private Task? _acceptLoop;
 
@@ -65,6 +66,15 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   {
     _options = options;
     _wwwRoot = Path.GetFullPath(options.WwwRoot);
+  }
+
+  private void AppendSse(StringBuilder builder, string type, string? profileId)
+  {
+    var sequence = Interlocked.Increment(ref _eventSequence);
+    builder.Append("id: ").Append(sequence).Append('\n')
+      .Append("data: ")
+      .Append(JsonSerializer.Serialize(new { type, profileId, sequence }))
+      .Append("\n\n");
   }
 
   public string? BaseUrl { get; private set; }
@@ -100,6 +110,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       _acceptLoop = Task.Run(AcceptLoopAsync);
       return;
     }
+
   }
 
   public async ValueTask DisposeAsync()
@@ -247,7 +258,18 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         return;
 
       case ["stream"] when method == "GET":
-        await StreamAsync(response, ct);
+        await StreamAsync(request, response, ct);
+        return;
+
+      case ["room", "pause"] when method == "GET":
+        await WriteJsonAsync(
+          response,
+          200,
+          new
+          {
+            roomPaused = _options.Signals.IsRoomPaused,
+            pausedProfileIds = _options.Signals.PausedProfileIds
+          });
         return;
 
       case ["profiles"] when method == "POST":
@@ -753,13 +775,14 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       case "start":
       {
         var body = await ReadBodyAsync<AcpStartBody>(request, ct);
-        if (!AcpSessionManager.IsValidCwd(body.Cwd))
+        var profile = await FindProfileAsync(profileId, ct);
+        var cwd = body.Cwd ?? profile?.WorkingDirectory;
+        if (!AcpSessionManager.IsValidCwd(cwd))
         {
           await WriteJsonAsync(response, 400, new { error = "cwd must be an existing local directory." });
           return;
         }
 
-        var profile = await FindProfileAsync(profileId, ct);
         if (profile?.Role != ProfileRoles.Lead)
         {
           var maxActiveWorkers = await _options.Profiles.GetMaxActiveWorkersAsync(ct);
@@ -777,12 +800,30 @@ public sealed class LocalWebApiServer : IAsyncDisposable
           }
         }
 
+        if (profile is not null &&
+          !string.Equals(profile.WorkingDirectory, cwd, StringComparison.OrdinalIgnoreCase))
+        {
+          profile = await _options.Profiles.UpdateAsync(
+            profileId,
+            new ProfileInput(
+              profile.DisplayName,
+              profile.Accent,
+              profile.PersonalityPrompt,
+              profile.AllowAllActions,
+              cwd),
+            ct);
+          if (profile is not null)
+          {
+            _options.Connections.UpdateProfile(profile);
+          }
+        }
+
         await WriteJsonAsync(
           response,
           200,
           await acp.StartAsync(
             profileId,
-            body.Cwd!,
+            cwd!,
             body.AllowGroupChaitTool == true,
             ct,
             body.AllowAllActions));
@@ -886,6 +927,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       tempPrompt = profile.TempPrompt,
       allowAllActions = profile.AllowAllActions,
       quixoteFraming = profile.QuixoteFraming,
+      workingDirectory = profile.WorkingDirectory,
       promptUpdatedAt = profile.PromptUpdatedAt,
       createdAt = profile.CreatedAt,
       configPath = connection.ConfigPath,
@@ -1149,7 +1191,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
 
   // Typed SSE: change events are coalesced over SseDebounce, and ACP chunks emit
   // {type:"acp",profileId} so clients can refresh one chat without refetching full state.
-  private async Task StreamAsync(HttpListenerResponse response, CancellationToken serverToken)
+  private async Task StreamAsync(
+    HttpListenerRequest request,
+    HttpListenerResponse response,
+    CancellationToken serverToken)
   {
     response.StatusCode = 200;
     response.ContentType = "text/event-stream";
@@ -1204,6 +1249,17 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     try
     {
       var output = response.OutputStream;
+      var resumeAfter = long.TryParse(request.QueryString["resumeAfter"], out var resume)
+        ? resume
+        : 0;
+      var filter = request.QueryString["agentIds"];
+      if (resumeAfter > 0)
+      {
+        await WriteChunkAsync(
+          output,
+          "event: reset\ndata: {\"type\":\"reset-required\",\"reason\":\"Replay history is unavailable.\"}\n\n",
+          serverToken);
+      }
       await WriteChunkAsync(output, ": connected\n\n", serverToken);
       while (!serverToken.IsCancellationRequested)
       {
@@ -1220,19 +1276,22 @@ public sealed class LocalWebApiServer : IAsyncDisposable
           {
             if (roomDirty)
             {
-              builder.Append("data: {\"type\":\"room\"}\n\n");
+              AppendSse(builder, "room", null);
             }
 
             if (rosterDirty)
             {
-              builder.Append("data: {\"type\":\"roster\"}\n\n");
+              AppendSse(builder, "roster", null);
             }
 
             foreach (var profileId in dirtyAcp)
             {
-              builder.Append("data: ")
-                .Append(JsonSerializer.Serialize(new { type = "acp", profileId }))
-                .Append("\n\n");
+              if (string.IsNullOrEmpty(filter) ||
+                filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                  .Contains(profileId, StringComparer.Ordinal))
+              {
+                AppendSse(builder, "acp", profileId);
+              }
             }
 
             roomDirty = false;
@@ -1462,7 +1521,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       body.DisplayName ?? "",
       body.Accent ?? "",
       body.PersonalityPrompt ?? "",
-      body.AllowAllActions == true);
+      body.AllowAllActions == true,
+      body.WorkingDirectory);
   }
 
   private static async Task<T> ReadBodyAsync<T>(HttpListenerRequest request, CancellationToken ct)
@@ -1530,6 +1590,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     public string? Accent { get; set; }
     public string? PersonalityPrompt { get; set; }
     public bool? AllowAllActions { get; set; }
+    public string? WorkingDirectory { get; set; }
   }
 
   private sealed class SendBody
