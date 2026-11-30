@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { AppState, McpServer, McpServerInput } from "../types";
 import { Avatar } from "./Avatars";
@@ -53,10 +53,7 @@ export function McpView({ state, toast }: Props) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const profiles = useMemo(
-    () => state.profiles.filter((profile) => profile.role !== "lead"),
-    [state.profiles]
-  );
+  const profiles = state.profiles;
 
   async function load() {
     setLoading(true);
