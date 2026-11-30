@@ -180,22 +180,33 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
     var ada = await JoinAsync("Ada");
     var bo = await JoinAsync("Bo");
 
-    var direct = await PostJsonAsync("/api/room/send", new { body = "hi @ada" });
+    var direct = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "hi @ada", clientMessageId = "mention-direct" });
     Assert.Equal([ada], direct.GetProperty("targetProfileIds").EnumerateArray().Select(e => e.GetString()));
     Assert.False(direct.GetProperty("isBroadcast").GetBoolean());
     Assert.False(ReadSignal().GetProperty("isBroadcast").GetBoolean());
 
-    var everyone = await PostJsonAsync("/api/room/send", new { body = "hey @everyone" });
+    var everyone = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "hey @everyone", clientMessageId = "mention-everyone" });
     Assert.Equal(2, everyone.GetProperty("targetProfileIds").GetArrayLength());
     Assert.True(everyone.GetProperty("isBroadcast").GetBoolean());
     Assert.True(ReadSignal().GetProperty("isBroadcast").GetBoolean());
 
     var explicitTarget = await PostJsonAsync(
       "/api/room/send",
-      new { body = "just you", targetProfileIds = new[] { bo } });
+      new
+      {
+        body = "just you",
+        clientMessageId = "explicit-target",
+        targetProfileIds = new[] { bo }
+      });
     Assert.Equal([bo], explicitTarget.GetProperty("targetProfileIds").EnumerateArray().Select(e => e.GetString()));
 
-    var room = await PostJsonAsync("/api/room/send", new { body = "anyone?" });
+    var room = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "anyone?", clientMessageId = "room-message" });
     Assert.True(room.GetProperty("isBroadcast").GetBoolean());
 
     var bad = await _http.PostAsJsonAsync(
@@ -209,10 +220,118 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   }
 
   [Fact]
+  public async Task SendSupportsServerIdempotencyUpTo128Characters()
+  {
+    var ada = await JoinAsync("Ada");
+    var id = new string('a', 128);
+    var first = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "run tests", clientMessageId = id, targetProfileIds = new[] { ada } });
+    var retry = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "run tests", clientMessageId = id, targetProfileIds = new[] { ada } });
+
+    Assert.False(first.GetProperty("duplicate").GetBoolean());
+    Assert.True(retry.GetProperty("duplicate").GetBoolean());
+    Assert.Equal(first.GetProperty("eventId").GetString(), retry.GetProperty("eventId").GetString());
+    Assert.Single((await GetJsonAsync("/api/state")).GetProperty("events").EnumerateArray());
+
+    var conflict = await _http.PostAsJsonAsync(
+      "/api/room/send",
+      new { body = "different", clientMessageId = id, targetProfileIds = new[] { ada } });
+    Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+    var tooLong = await _http.PostAsJsonAsync(
+      "/api/room/send",
+      new { body = "run", clientMessageId = id + "b", targetProfileIds = new[] { ada } });
+    Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+    var blank = await _http.PostAsJsonAsync(
+      "/api/room/send",
+      new { body = "run", clientMessageId = " ", targetProfileIds = new[] { ada } });
+    Assert.Equal(HttpStatusCode.BadRequest, blank.StatusCode);
+  }
+
+  [Fact]
+  public async Task FramingPersistsAndPerMessageOverrideIsTyped()
+  {
+    var ada = await JoinAsync("Ada");
+    var framing = await _http.PutAsJsonAsync(
+      $"/api/profiles/{ada}/framing",
+      new
+      {
+        systemPrompt = "Quixote owns this prompt.",
+        role = "Reviewer",
+        instructions = "Test first."
+      });
+    Assert.Equal(HttpStatusCode.OK, framing.StatusCode);
+
+    var persisted = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "review", clientMessageId = "persistent", targetProfileIds = new[] { ada } });
+    var overridden = await PostJsonAsync(
+      "/api/room/send",
+      new
+      {
+        body = "review one file",
+        clientMessageId = "override",
+        targetProfileIds = new[] { ada },
+        framing = new
+        {
+          systemPrompt = "One-message prompt.",
+          role = "Coder",
+          instructions = "Small diff."
+        }
+      });
+
+    var state = await GetJsonAsync("/api/state");
+    var events = state.GetProperty("events").EnumerateArray().ToArray();
+    Assert.Equal("Quixote owns this prompt.",
+      events[0].GetProperty("framing").GetProperty("systemPrompt").GetString());
+    Assert.Equal("One-message prompt.",
+      events[1].GetProperty("framing").GetProperty("systemPrompt").GetString());
+    Assert.All(events, item => Assert.DoesNotContain("Quixote owns", item.GetProperty("body").GetString()));
+
+    var reopened = new SqliteProfileRepository(Path.Combine(_root, "room.db"));
+    await reopened.InitializeAsync();
+    var persistedProfile = (await reopened.ListAsync()).Single(profile => profile.Id == ada);
+    Assert.Equal("Quixote owns this prompt.", persistedProfile.QuixoteFraming?.SystemPrompt);
+  }
+
+  [Fact]
+  public async Task DeliveryLookupIsStableAndIncludesLatestReply()
+  {
+    var ada = await JoinAsync("Ada");
+    var sent = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "run", clientMessageId = "delivery-1", targetProfileIds = new[] { ada } });
+    var deliveryId = sent.GetProperty("eventId").GetString()!;
+    var read = await _rooms.ReadAsync(ada, 0, 50);
+    await _rooms.AcknowledgeAsync(deliveryId, ada, "done");
+    await _rooms.SendAsync(new RoomSendInput(
+      "answer-1",
+      "agent",
+      ada,
+      "Ada",
+      "#123456",
+      @"C:\work",
+      RoomEventKinds.Message,
+      "Tests pass.",
+      deliveryId,
+      []));
+
+    var delivery = await GetJsonAsync(
+      $"/api/deliveries/{deliveryId}?agentId={Uri.EscapeDataString(ada)}");
+    Assert.True(delivery.GetProperty("delivered").GetBoolean());
+    Assert.True(delivery.GetProperty("acknowledged").GetBoolean());
+    Assert.Equal("Tests pass.", delivery.GetProperty("answer").GetString());
+  }
+
+  [Fact]
   public async Task ReactTogglesHumanReactionWithoutWakingAgents()
   {
     await JoinAsync("Ada");
-    var sent = await PostJsonAsync("/api/room/send", new { body = "hi @ada" });
+    var sent = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "hi @ada", clientMessageId = "reaction-target" });
     var eventId = sent.GetProperty("eventId").GetString();
     var signalBefore = File.ReadAllText(_signals.SignalPath);
 
@@ -357,7 +476,9 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   {
     await JoinAsync("Ada");
 
-    var unknown = await PostJsonAsync("/api/room/send", new { body = "hi @Nobody" });
+    var unknown = await PostJsonAsync(
+      "/api/room/send",
+      new { body = "hi @Nobody", clientMessageId = "unknown-handle" });
     Assert.Equal(0, unknown.GetProperty("targetProfileIds").GetArrayLength());
     Assert.False(unknown.GetProperty("isBroadcast").GetBoolean());
     Assert.False(ReadSignal().GetProperty("isBroadcast").GetBoolean());

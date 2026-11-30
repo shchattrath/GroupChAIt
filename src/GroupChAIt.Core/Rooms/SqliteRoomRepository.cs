@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using GroupChAIt.Core.Profiles;
 using Microsoft.Data.Sqlite;
 
 namespace GroupChAIt.Core.Rooms;
@@ -43,6 +44,7 @@ public sealed class SqliteRoomRepository(
       "CREATE TABLE IF NOT EXISTS schema_version (" +
       "version INTEGER NOT NULL, applied_at TEXT NOT NULL);",
       cancellationToken);
+
     await ExecuteAsync(
       connection,
       null,
@@ -72,6 +74,37 @@ public sealed class SqliteRoomRepository(
       );
       """,
       cancellationToken);
+
+    var eventColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    await using (var info = connection.CreateCommand())
+    {
+      info.Transaction = transaction;
+      info.CommandText = "PRAGMA table_info(room_events);";
+      await using var reader = await info.ExecuteReaderAsync(cancellationToken);
+      while (await reader.ReadAsync(cancellationToken))
+      {
+        eventColumns.Add(reader.GetString(1));
+      }
+    }
+
+    if (!eventColumns.Contains("framing_system_prompt"))
+    {
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE room_events ADD COLUMN framing_system_prompt TEXT NULL;",
+        cancellationToken);
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE room_events ADD COLUMN framing_role TEXT NULL;",
+        cancellationToken);
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE room_events ADD COLUMN framing_instructions TEXT NULL;",
+        cancellationToken);
+    }
     await ExecuteAsync(
       connection,
       transaction,
@@ -231,13 +264,15 @@ public sealed class SqliteRoomRepository(
           event_id, idempotency_scope, client_message_id, payload_hash,
           author_kind, author_profile_id, author_name_snapshot,
           author_accent_snapshot, author_cwd_snapshot, kind, body,
-          reply_to_event_id, created_at
+          reply_to_event_id, created_at,
+          framing_system_prompt, framing_role, framing_instructions
         )
         VALUES (
           $eventId, $scope, $clientMessageId, $payloadHash,
           $authorKind, $authorProfileId, $authorName,
           $authorAccent, $authorCwd, $kind, $body,
-          $replyToEventId, $createdAt
+          $replyToEventId, $createdAt,
+          $framingSystemPrompt, $framingRole, $framingInstructions
         )
         RETURNING seq;
         """;
@@ -254,6 +289,9 @@ public sealed class SqliteRoomRepository(
       Add(command, "$body", normalizedBody);
       Add(command, "$replyToEventId", input.ReplyToEventId);
       Add(command, "$createdAt", Format(createdAt));
+      Add(command, "$framingSystemPrompt", input.Framing?.SystemPrompt);
+      Add(command, "$framingRole", input.Framing?.Role);
+      Add(command, "$framingInstructions", input.Framing?.Instructions);
       cursor = Convert.ToInt64(
         await command.ExecuteScalarAsync(cancellationToken),
         CultureInfo.InvariantCulture);
@@ -581,6 +619,44 @@ public sealed class SqliteRoomRepository(
     return notes;
   }
 
+  public async Task<RoomDeliveryState?> GetDeliveryAsync(
+    string deliveryId,
+    string profileId,
+    CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId);
+    ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText =
+      """
+      SELECT t.delivered_at, t.acknowledged_at, (
+        SELECT a.body
+        FROM room_events a
+        WHERE a.author_profile_id = $profileId
+          AND a.reply_to_event_id = $eventId
+        ORDER BY a.seq DESC
+        LIMIT 1
+      )
+      FROM room_event_targets t
+      WHERE t.event_id = $eventId AND t.profile_id = $profileId;
+      """;
+    Add(command, "$eventId", deliveryId);
+    Add(command, "$profileId", profileId);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    if (!await reader.ReadAsync(cancellationToken))
+    {
+      return null;
+    }
+
+    return new RoomDeliveryState(
+      deliveryId,
+      profileId,
+      !reader.IsDBNull(0),
+      !reader.IsDBNull(1),
+      reader.IsDBNull(2) ? null : reader.GetString(2));
+  }
+
   private static void ValidateNoteKey(string key)
   {
     if (!RoomInputParser.IsValidNoteKey(key))
@@ -605,7 +681,7 @@ public sealed class SqliteRoomRepository(
       SELECT seq, event_id, author_kind, author_profile_id,
              author_name_snapshot, author_accent_snapshot,
              author_cwd_snapshot, kind, body, reply_to_event_id,
-             created_at
+             created_at, framing_system_prompt, framing_role, framing_instructions
       FROM room_events
       WHERE seq > $afterCursor
       ORDER BY seq
@@ -631,7 +707,7 @@ public sealed class SqliteRoomRepository(
       SELECT seq, event_id, author_kind, author_profile_id,
              author_name_snapshot, author_accent_snapshot,
              author_cwd_snapshot, kind, body, reply_to_event_id,
-             created_at
+             created_at, framing_system_prompt, framing_role, framing_instructions
       FROM room_events
       ORDER BY seq DESC
       LIMIT $limit;
@@ -660,7 +736,8 @@ public sealed class SqliteRoomRepository(
       SELECT e.seq, e.event_id, e.author_kind, e.author_profile_id,
              e.author_name_snapshot, e.author_accent_snapshot,
              e.author_cwd_snapshot, e.kind, e.body, e.reply_to_event_id,
-             e.created_at
+             e.created_at, e.framing_system_prompt, e.framing_role,
+             e.framing_instructions
       FROM room_events e
       JOIN room_event_targets t ON t.event_id = e.event_id
       WHERE t.profile_id = $profileId
@@ -701,7 +778,13 @@ public sealed class SqliteRoomRepository(
         reader.GetString(8),
         reader.IsDBNull(9) ? null : reader.GetString(9),
         Parse(reader.GetString(10)),
-        []));
+        [],
+        Framing: reader.IsDBNull(11)
+          ? null
+          : new AgentFraming(
+            reader.GetString(11),
+            reader.IsDBNull(12) ? null : reader.GetString(12),
+            reader.IsDBNull(13) ? null : reader.GetString(13))));
     }
 
     await reader.DisposeAsync();
@@ -1091,10 +1174,10 @@ public sealed class SqliteRoomRepository(
         nameof(input));
     }
 
-    if (input.ClientMessageId.Length > 64)
+    if (input.ClientMessageId.Length > 128)
     {
       throw new ArgumentException(
-        "Client message ID cannot exceed 64 characters.",
+        "Client message ID cannot exceed 128 characters.",
         nameof(input));
     }
 
@@ -1159,7 +1242,15 @@ public sealed class SqliteRoomRepository(
             a.Height,
             a.MetadataJson
           })
-          .ToArray()
+          .ToArray(),
+        Framing = input.Framing is null
+          ? null
+          : new
+          {
+            input.Framing.SystemPrompt,
+            input.Framing.Role,
+            input.Framing.Instructions
+          }
       });
     return Convert.ToHexString(SHA256.HashData(bytes));
   }

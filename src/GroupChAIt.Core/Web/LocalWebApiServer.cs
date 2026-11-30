@@ -182,6 +182,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     {
       await TryWriteErrorAsync(response, 409, error.Message);
     }
+    catch (RoomIdempotencyConflictException error)
+    {
+      await TryWriteErrorAsync(response, 409, error.Message);
+    }
     catch (AcpSessionException error)
     {
       await TryWriteErrorAsync(
@@ -282,6 +286,59 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         _options.Connections.UpdateProfile(updated);
         _options.RoomChanged.Pulse();
         await WriteJsonAsync(response, 200, ProfileWithConnection(updated));
+        return;
+      }
+
+      case ["profiles", var id, "framing"] when method == "PUT":
+      {
+        var body = await ReadBodyAsync<FramingBody>(request, ct);
+        var updated = await _options.Profiles.SetQuixoteFramingAsync(
+          id,
+          new AgentFraming(
+            body.SystemPrompt ?? "",
+            body.Role,
+            body.Instructions),
+          ct);
+        if (updated is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Profile not found." });
+          return;
+        }
+
+        _options.Connections.UpdateProfile(updated);
+        _options.Connections.MarkInstructionsDirty(id);
+        _options.RoomChanged.Pulse();
+        await WriteJsonAsync(response, 200, new { framing = updated.QuixoteFraming });
+        return;
+      }
+
+      case ["deliveries", var id] when method == "GET":
+      {
+        var profileId = request.QueryString["agentId"];
+        if (string.IsNullOrWhiteSpace(profileId))
+        {
+          await WriteJsonAsync(response, 400, new { error = "agentId is required." });
+          return;
+        }
+
+        var delivery = await _options.Rooms.GetDeliveryAsync(id, profileId, ct);
+        if (delivery is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "Delivery was not found." });
+          return;
+        }
+
+        await WriteJsonAsync(
+          response,
+          200,
+          new
+          {
+            id = delivery.Id,
+            recipientAgentId = delivery.RecipientAgentId,
+            delivered = delivery.Delivered,
+            acknowledged = delivery.Acknowledged,
+            answer = delivery.Answer
+          });
         return;
       }
 
@@ -527,6 +584,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       case ["acp", _, "prompt"] when method == "POST":
       case ["acp", _, "permission"] when method == "POST":
       case ["acp", _, "cancel"] when method == "POST":
+      case ["acp", _, "clear-context"] when method == "POST":
       case ["acp", _, "stop"] when method == "POST":
         await HandleAcpAsync(request, response, segments[1], segments.Length > 2 ? segments[2] : "", ct);
         return;
@@ -758,6 +816,12 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         await WriteJsonAsync(response, 200, await acp.CancelTurnAsync(profileId));
         return;
 
+      case "clear-context":
+      {
+        await WriteJsonAsync(response, 200, await acp.ClearContextAsync(profileId, ct));
+        return;
+      }
+
       default:
         await WriteJsonAsync(response, 200, await acp.StopAsync(profileId));
         return;
@@ -821,6 +885,7 @@ public sealed class LocalWebApiServer : IAsyncDisposable
       role = profile.Role,
       tempPrompt = profile.TempPrompt,
       allowAllActions = profile.AllowAllActions,
+      quixoteFraming = profile.QuixoteFraming,
       promptUpdatedAt = profile.PromptUpdatedAt,
       createdAt = profile.CreatedAt,
       configPath = connection.ConfigPath,
@@ -1030,9 +1095,23 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     var isBroadcast = body.TargetProfileIds is { Count: > 0 }
       ? allConnected
       : message.MentionsEveryone || message.MentionedHandles.Count == 0 || allConnected;
+    if (body.ClientMessageId is null)
+    {
+      await WriteJsonAsync(response, 400, new { error = "clientMessageId is required." });
+      return;
+    }
+
+    var clientMessageId = body.ClientMessageId;
+    var framing = ToFraming(body.Framing);
+    if (framing is null && targets.Count == 1)
+    {
+      framing = joined.First(item => item.Profile.Id == targets[0].ProfileId)
+        .Profile.QuixoteFraming;
+    }
+
     var sent = await _options.Rooms.SendAsync(
       new RoomSendInput(
-        Guid.NewGuid().ToString("N"),
+        clientMessageId,
         "human",
         null,
         "You",
@@ -1042,7 +1121,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         message.Body,
         body.ReplyToEventId,
         targets,
-        attachments),
+        attachments,
+        framing),
       ct);
     if (!sent.Duplicate)
     {
@@ -1052,7 +1132,8 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         RoomEventKinds.Message,
         targets.Select(target => target.ProfileId).ToArray(),
         DateTimeOffset.UtcNow,
-        IsBroadcast: isBroadcast));
+        IsBroadcast: isBroadcast,
+        Framing: framing));
     }
 
     _options.RoomChanged.Pulse();
@@ -1454,10 +1535,24 @@ public sealed class LocalWebApiServer : IAsyncDisposable
   private sealed class SendBody
   {
     public string? Body { get; set; }
+    public string? ClientMessageId { get; set; }
     public List<string>? TargetProfileIds { get; set; }
     public string? ReplyToEventId { get; set; }
     public List<RoomAttachmentInput>? Attachments { get; set; }
+    public FramingBody? Framing { get; set; }
   }
+
+  private sealed class FramingBody
+  {
+    public string? SystemPrompt { get; set; }
+    public string? Role { get; set; }
+    public string? Instructions { get; set; }
+  }
+
+  private static AgentFraming? ToFraming(FramingBody? framing) =>
+    framing is null
+      ? null
+      : new AgentFraming(framing.SystemPrompt ?? "", framing.Role, framing.Instructions);
 
   private sealed class ReactBody
   {

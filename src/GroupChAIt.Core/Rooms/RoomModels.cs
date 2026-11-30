@@ -1,3 +1,5 @@
+using GroupChAIt.Core.Profiles;
+
 namespace GroupChAIt.Core.Rooms;
 
 public static class RoomEventKinds
@@ -57,7 +59,8 @@ public sealed record RoomEvent(
   DateTimeOffset CreatedAt,
   IReadOnlyList<RoomTarget> Targets,
   IReadOnlyList<RoomReaction>? Reactions = null,
-  IReadOnlyList<RoomAttachment>? Attachments = null);
+  IReadOnlyList<RoomAttachment>? Attachments = null,
+  AgentFraming? Framing = null);
 
 public sealed record RoomReaction(
   string EventId,
@@ -110,4 +113,12 @@ public sealed record RoomSendInput(
   string Body,
   string? ReplyToEventId,
   IReadOnlyList<RoomTargetInput> Targets,
-  IReadOnlyList<RoomAttachmentInput>? Attachments = null);
+  IReadOnlyList<RoomAttachmentInput>? Attachments = null,
+  AgentFraming? Framing = null);
+
+public sealed record RoomDeliveryState(
+  string Id,
+  string RecipientAgentId,
+  bool Delivered,
+  bool Acknowledged,
+  string? Answer);

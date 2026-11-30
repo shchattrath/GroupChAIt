@@ -28,6 +28,7 @@ public sealed class RoomWakeCoordinator : IDisposable
   private readonly Func<TimeSpan> _jitter;
   private readonly object _gate = new();
   private readonly Dictionary<string, long> _lastWokenSeq = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, AgentFraming?> _pendingFraming = new(StringComparer.Ordinal);
   private readonly HashSet<string> _delayed = new(StringComparer.Ordinal);
   private readonly CancellationTokenSource _stop = new();
   private readonly long _baselineSeq;
@@ -115,6 +116,11 @@ public sealed class RoomWakeCoordinator : IDisposable
       return;
     }
 
+    lock (_gate)
+    {
+      _pendingFraming[profileId] = signal.Framing;
+    }
+
     if (targeted)
     {
       Wake(profileId, signal.Seq);
@@ -198,9 +204,19 @@ public sealed class RoomWakeCoordinator : IDisposable
   private void Wake(string profileId, long seq)
   {
     var prepping = _connections.GetRespondingNames(excludeProfileId: profileId);
-    var prompt = prepping.Count > 0
-      ? $"{WakePrompt} Currently preparing a response: {string.Join(", ", prepping)}."
+    AgentFraming? framing;
+    lock (_gate)
+    {
+      framing = _pendingFraming.GetValueOrDefault(profileId);
+    }
+
+    var prompt = framing is not null
+      ? FormatFraming(framing)
       : WakePrompt;
+    if (prepping.Count > 0)
+    {
+      prompt = $"{prompt} Currently preparing a response: {string.Join(", ", prepping)}.";
+    }
 
     if (!_acp.TryEnqueueWake(profileId, prompt))
     {
@@ -212,6 +228,22 @@ public sealed class RoomWakeCoordinator : IDisposable
     lock (_gate)
     {
       _lastWokenSeq[profileId] = Math.Max(_lastWokenSeq.GetValueOrDefault(profileId), seq);
+      _pendingFraming.Remove(profileId);
     }
+  }
+
+  private static string FormatFraming(AgentFraming framing)
+  {
+    var instruction = string.Join(
+      "\n",
+      new[]
+      {
+        framing.SystemPrompt,
+        string.IsNullOrWhiteSpace(framing.Role) ? null : $"Role: {framing.Role}",
+        string.IsNullOrWhiteSpace(framing.Instructions)
+          ? null
+          : $"Instructions: {framing.Instructions}"
+      }.Where(value => !string.IsNullOrWhiteSpace(value)));
+    return $"{instruction}\n\n{WakePrompt}";
   }
 }

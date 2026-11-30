@@ -408,6 +408,7 @@ public sealed class AcpSessionManagerTests : IAsyncLifetime
     var launcher = Path.Combine(_root, "agent.cmd");
     File.WriteAllText(
       launcher,
+      "@echo %*>>\"%~dp0args.txt\"\r\n" +
       "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0agent.ps1\"\r\n");
     _acp = new AcpSessionManager(profiles, configWriter, launcher);
     await _acp.StartAsync(_profileId, _root, false);
@@ -452,6 +453,19 @@ public sealed class AcpSessionManagerTests : IAsyncLifetime
     var user = messages.FindIndex(message => message.Role == "user" && message.Text == "hello");
     var assistant = messages.FindIndex(message => message.Text == "echo: hello");
     Assert.True(user >= 0 && user < assistant);
+  }
+
+  [Fact]
+  public async Task ClearContextPreservesLaunchPermissionsAndWorkingDirectory()
+  {
+    await _acp.ClearContextAsync(_profileId);
+    await WaitAsync(() => Snapshot().Messages.Any(message => message.Role == "assistant") && !Snapshot().IsWorking);
+
+    Assert.Equal(_root, Snapshot().Cwd);
+    var launches = File.ReadAllLines(Path.Combine(_root, "args.txt"));
+    Assert.Equal(2, launches.Length);
+    Assert.DoesNotContain("--allow-tool", launches[^1]);
+    Assert.DoesNotContain("--allow-all", launches[^1]);
   }
 
   private AcpSessionSnapshot Snapshot() => _acp.GetSnapshot(_profileId);
@@ -544,6 +558,24 @@ public sealed class RoomWakeCoordinatorTests : IDisposable
     Send(["a"], broadcast: false);
 
     Assert.Equal(["a"], _acp.Wakes);
+  }
+
+  [Fact]
+  public void DirectMentionAppliesPerMessageFramingToWakePrompt()
+  {
+    Start(() => TimeSpan.FromMinutes(1));
+    Ready("a");
+
+    Send(
+      ["a"],
+      broadcast: false,
+      new AgentFraming("Quixote framing.", "Reviewer", "Inspect before writing."));
+
+    var prompt = Assert.Single(_acp.Prompts);
+    Assert.StartsWith("Quixote framing.", prompt);
+    Assert.Contains("Role: Reviewer", prompt);
+    Assert.Contains("Inspect before writing.", prompt);
+    Assert.Contains(RoomWakeCoordinator.WakePrompt, prompt);
   }
 
   [Fact]
@@ -657,7 +689,7 @@ public sealed class RoomWakeCoordinatorTests : IDisposable
     _acp.Ready.Add(profileId);
   }
 
-  private void Send(string[] targets, bool broadcast)
+  private void Send(string[] targets, bool broadcast, AgentFraming? framing = null)
   {
     _signals.Write(new RoomSignal(
       ++_seq,
@@ -665,7 +697,8 @@ public sealed class RoomWakeCoordinatorTests : IDisposable
       RoomEventKinds.Message,
       targets,
       DateTimeOffset.UtcNow,
-      IsBroadcast: broadcast));
+      IsBroadcast: broadcast,
+      Framing: framing));
   }
 
   private sealed class FakeWakeTarget : IAcpWakeTarget
@@ -678,6 +711,7 @@ public sealed class RoomWakeCoordinatorTests : IDisposable
     public List<string> Ready { get; } = [];
     public HashSet<string> Working { get; } = [];
     public Func<string, bool> Accept { get; set; } = _ => true;
+    public List<string> Prompts { get; } = [];
 
     public List<string> Wakes
     {
@@ -704,6 +738,7 @@ public sealed class RoomWakeCoordinatorTests : IDisposable
       lock (_gate)
       {
         _wakes.Add(profileId);
+        Prompts.Add(prompt);
       }
 
       return true;
