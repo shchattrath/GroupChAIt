@@ -384,6 +384,95 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   }
 
   [Fact]
+  public async Task RoomPauseCanBeReadAndResumed()
+  {
+    await PostJsonAsync("/api/room/pause", new { roomPaused = true });
+
+    var paused = await GetJsonAsync("/api/room/pause");
+    Assert.True(paused.GetProperty("roomPaused").GetBoolean());
+
+    await PostJsonAsync("/api/room/pause", new { roomPaused = false });
+    Assert.False((await GetJsonAsync("/api/room/pause")).GetProperty("roomPaused").GetBoolean());
+  }
+
+  [Fact]
+  public async Task ProfileLifecyclePersistsWorkingDirectory()
+  {
+    var create = await _http.PostAsJsonAsync(
+      "/api/profiles",
+      new
+      {
+        displayName = "Lifecycle",
+        accent = "#123456",
+        personalityPrompt = "Managed by Quixote.",
+        workingDirectory = _root
+      });
+    Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+    var profile = (await create.Content.ReadFromJsonAsync<JsonElement>())
+      .GetProperty("profile");
+    var id = profile.GetProperty("id").GetString()!;
+    Assert.Equal(Path.GetFullPath(_root), profile.GetProperty("workingDirectory").GetString());
+
+    var updated = await _http.PutAsJsonAsync(
+      $"/api/profiles/{id}",
+      new
+      {
+        displayName = "Lifecycle2",
+        accent = "#123456",
+        personalityPrompt = "Managed by Quixote.",
+        workingDirectory = Path.Combine(_root, "wwwroot")
+      });
+    Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+    Assert.Equal(
+      Path.Combine(_root, "wwwroot"),
+      (await updated.Content.ReadFromJsonAsync<JsonElement>())
+        .GetProperty("profile").GetProperty("workingDirectory").GetString());
+  }
+
+  [Fact]
+  public async Task StreamIncludesSequenceAndResetNoticeForResume()
+  {
+    using var response = await _http.GetAsync(
+      "/api/stream?resumeAfter=4&agentIds=Ada",
+      HttpCompletionOption.ResponseHeadersRead);
+    using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+    var lines = new List<string>();
+    while (lines.Count < 4)
+    {
+      var line = await reader.ReadLineAsync(timeout.Token);
+      Assert.NotNull(line);
+      lines.Add(line!);
+    }
+
+    Assert.Contains("event: reset", lines);
+    Assert.Contains(lines, line => line.Contains("reset-required", StringComparison.Ordinal));
+
+    await JoinAsync("Ada");
+    var dataLine = "";
+    var idLine = "";
+    do
+    {
+      var line = await reader.ReadLineAsync(timeout.Token);
+      Assert.NotNull(line);
+      if (line!.StartsWith("id:", StringComparison.Ordinal))
+      {
+        idLine = line;
+      }
+
+      if (line.StartsWith("data:", StringComparison.Ordinal))
+      {
+        dataLine = line;
+      }
+    }
+    while (string.IsNullOrEmpty(dataLine));
+
+    Assert.StartsWith("id: ", idLine);
+    Assert.Contains("\"sequence\"", dataLine);
+  }
+
+  [Fact]
   public async Task WorkspaceEndpointsValidateDirectory()
   {
     var missing = Path.Combine(_root, "nope");
@@ -437,7 +526,10 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
       line = await reader.ReadLineAsync(timeout.Token);
     }
     while (line is not null && !line.StartsWith("data:", StringComparison.Ordinal));
-    Assert.Equal("data: {\"type\":\"room\"}", line);
+    Assert.StartsWith("data: ", line);
+    using var data = JsonDocument.Parse(line!["data: ".Length..]);
+    Assert.Equal("room", data.RootElement.GetProperty("type").GetString());
+    Assert.True(data.RootElement.GetProperty("sequence").GetInt64() > 0);
   }
 
   [Fact]
@@ -455,7 +547,9 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
       line = await reader.ReadLineAsync(timeout.Token);
     }
     while (line is not null && !line.StartsWith("data:", StringComparison.Ordinal));
-    Assert.Equal("data: {\"type\":\"roster\"}", line);
+    Assert.StartsWith("data: ", line);
+    using var data = JsonDocument.Parse(line!["data: ".Length..]);
+    Assert.Equal("roster", data.RootElement.GetProperty("type").GetString());
   }
 
   [Fact]

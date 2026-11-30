@@ -16,7 +16,8 @@ public sealed record AgentProfile(
   string Role = ProfileRoles.Worker,
   string? TempPrompt = null,
   bool AllowAllActions = false,
-  AgentFraming? QuixoteFraming = null)
+  AgentFraming? QuixoteFraming = null,
+  string? WorkingDirectory = null)
 {
   public string EffectivePrompt =>
     FormatFraming(string.IsNullOrWhiteSpace(TempPrompt) ? PersonalityPrompt : TempPrompt);
@@ -70,4 +71,5 @@ public sealed record ProfileInput(
   string DisplayName,
   string Accent,
   string PersonalityPrompt,
-  bool AllowAllActions = false);
+  bool AllowAllActions = false,
+  string? WorkingDirectory = null);
