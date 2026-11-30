@@ -149,6 +149,47 @@ public sealed class CopilotConnectionConfigWriterTests
     }
   }
 
+  [Fact]
+  public async Task McpServerManager_preserves_existing_args_when_omitted_on_update()
+  {
+    var directory = CreateTempDirectory();
+    try
+    {
+      var writer = new CopilotConnectionConfigWriter(directory);
+      var manager = new McpServerManager(Path.Combine(directory, "mcp-servers.json"), writer);
+
+      var created = await manager.UpsertAsync(new McpServerInput(
+        "fs",
+        "Filesystem",
+        "Local files",
+        null,
+        "local",
+        true,
+        ["host"],
+        Command: "npx",
+        Args: ["-y", "@modelcontextprotocol/server-filesystem"]));
+
+      var updated = await manager.UpsertAsync(new McpServerInput(
+        "fs",
+        "Filesystem",
+        "Local files",
+        null,
+        "local",
+        false,
+        ["host"],
+        Command: "npx",
+        Args: null));
+
+      Assert.Equal(2, created.ArgumentCount);
+      Assert.Equal(2, updated.ArgumentCount);
+      Assert.False(updated.Enabled);
+    }
+    finally
+    {
+      Directory.Delete(directory, true);
+    }
+  }
+
   private static string CreateTempDirectory()
   {
     var directory = Path.Combine(

@@ -202,7 +202,7 @@ public sealed partial class McpServerManager
       input.AgentIds?.Distinct(StringComparer.Ordinal).ToArray() ?? [],
       string.IsNullOrWhiteSpace(input.Command) ? null : input.Command.Trim(),
       string.IsNullOrWhiteSpace(input.Url) ? null : input.Url.Trim(),
-      input.Args?.ToArray() ?? [],
+      input.Args?.ToArray() ?? existing?.Args ?? [],
       new(input.Environment ?? existing?.Environment ?? new Dictionary<string, string>(), StringComparer.Ordinal),
       new(input.Headers ?? existing?.Headers ?? new Dictionary<string, string>(), StringComparer.Ordinal));
   }
