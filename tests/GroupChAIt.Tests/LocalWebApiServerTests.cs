@@ -21,6 +21,8 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   private RoomSignalWriter _signals = null!;
   private LocalWebApiServer _server = null!;
   private HttpClient _http = null!;
+  private McpServerManager _mcp = null!;
+  private CopilotConnectionConfigWriter _configWriter = null!;
   private string _openedFolder = "";
 
   public async Task InitializeAsync()
@@ -37,6 +39,8 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
     await _rooms.InitializeAsync();
     _signals = new RoomSignalWriter(Path.Combine(_root, "signals"));
 
+    _configWriter = new CopilotConnectionConfigWriter(Path.Combine(_root, "configs"));
+    _mcp = new McpServerManager(Path.Combine(_root, "mcp-servers.json"), _configWriter);
     _server = new LocalWebApiServer(new LocalWebApiOptions(
       Path.Combine(_root, "wwwroot"),
       _profiles,
@@ -44,7 +48,7 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
       _connections,
       _notifier,
       _signals,
-      new CopilotConnectionConfigWriter(Path.Combine(_root, "configs")),
+      _configWriter,
       Path.Combine(_root, "bridge.exe"),
       "test-pipe",
       db,
@@ -53,7 +57,8 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
       {
         _openedFolder = folder;
         return Task.CompletedTask;
-      }));
+      },
+      McpServers: _mcp));
     _server.Start();
     _http = new HttpClient { BaseAddress = new Uri(_server.BaseUrl!) };
   }
@@ -430,6 +435,45 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   }
 
   [Fact]
+  public async Task McpManagerListsMetadataWithoutSecretsAndAssignsConfig()
+  {
+    var ada = await JoinAsync("Ada");
+    var save = await _http.PutAsJsonAsync(
+      "/api/mcp/servers/github",
+      new
+      {
+        name = "GitHub",
+        description = "Repository tools and pull requests.",
+        logoUrl = "https://example.test/github.svg",
+        type = "http",
+        enabled = true,
+        agentIds = new[] { ada },
+        url = "https://mcp.example.test/github",
+        headers = new Dictionary<string, string> { ["Authorization"] = "Bearer secret" },
+        environment = new Dictionary<string, string> { ["GITHUB_TOKEN"] = "secret" }
+      });
+    Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+
+    var list = await GetJsonAsync("/api/mcp/servers");
+    var server = Assert.Single(list.EnumerateArray());
+    Assert.Equal("GitHub", server.GetProperty("name").GetString());
+    Assert.Equal("https://example.test/github.svg", server.GetProperty("logoUrl").GetString());
+    Assert.Equal("Repository tools and pull requests.", server.GetProperty("description").GetString());
+    Assert.Equal(["GITHUB_TOKEN"], server.GetProperty("environmentVariableNames").EnumerateArray()
+      .Select(value => value.GetString()));
+    Assert.DoesNotContain("secret", list.GetRawText());
+
+    var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, "configs", ada + ".json")));
+    var github = config.RootElement.GetProperty("mcpServers").GetProperty("github");
+    Assert.Equal("Bearer secret", github.GetProperty("headers").GetProperty("Authorization").GetString());
+
+    Assert.Equal(HttpStatusCode.OK, (await _http.DeleteAsync("/api/mcp/servers/github")).StatusCode);
+    Assert.Empty((await GetJsonAsync("/api/mcp/servers")).EnumerateArray());
+    config = JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, "configs", ada + ".json")));
+    Assert.False(config.RootElement.GetProperty("mcpServers").TryGetProperty("github", out _));
+  }
+
+  [Fact]
   public async Task StreamIncludesSequenceAndResetNoticeForResume()
   {
     using var response = await _http.GetAsync(
@@ -581,6 +625,10 @@ public sealed class LocalWebApiServerTests : IAsyncLifetime
   private async Task<string> JoinAsync(string name)
   {
     var created = await _profiles.CreateAsync(new ProfileInput(name, "#123456", "p"));
+    await _configWriter.WriteAsync(
+      created.Profile.Id,
+      Path.Combine(_root, "bridge.exe"),
+      "profile-token");
     var info = new PipeConnectionInfo(Guid.NewGuid().ToString("N"), "copilot-cli", "1", null);
     Assert.True(_connections.TryReserve(created.Profile, info));
     Assert.True(_connections.TryJoin(info, @"C:\work", "ready", 0));

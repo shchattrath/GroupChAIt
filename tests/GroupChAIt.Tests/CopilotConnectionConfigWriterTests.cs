@@ -6,6 +6,48 @@ namespace GroupChAIt.Tests;
 public sealed class CopilotConnectionConfigWriterTests
 {
   [Fact]
+  public async Task Managed_servers_are_added_removed_and_secrets_are_persisted()
+  {
+    var directory = CreateTempDirectory();
+    try
+    {
+      var writer = new CopilotConnectionConfigWriter(directory);
+      var profileId = Guid.NewGuid().ToString("N");
+      await writer.WriteAsync(profileId, "bridge.exe", "runtime-token");
+      var manager = new McpServerManager(Path.Combine(directory, "mcp.json"), writer);
+      await manager.UpsertAsync(new McpServerInput(
+        "files",
+        "Files",
+        "Local files",
+        null,
+        "local",
+        true,
+        [profileId],
+        Command: "npx",
+        Args: ["-y", "@modelcontextprotocol/server-filesystem"],
+        Environment: new Dictionary<string, string> { ["ROOT"] = @"C:\work" }));
+
+      using var withServer = JsonDocument.Parse(
+        await File.ReadAllTextAsync(writer.GetPath(profileId)));
+      Assert.True(withServer.RootElement.GetProperty("mcpServers").TryGetProperty("files", out var files));
+      Assert.Equal(@"C:\work", files.GetProperty("env").GetProperty("ROOT").GetString());
+
+      var listed = Assert.Single(await manager.ListAsync());
+      Assert.Equal(["ROOT"], listed.EnvironmentVariableNames);
+      Assert.DoesNotContain("C:\\work", JsonSerializer.Serialize(listed));
+
+      await manager.DeleteAsync("files");
+      using var withoutServer = JsonDocument.Parse(
+        await File.ReadAllTextAsync(writer.GetPath(profileId)));
+      Assert.False(withoutServer.RootElement.GetProperty("mcpServers").TryGetProperty("files", out _));
+    }
+    finally
+    {
+      Directory.Delete(directory, true);
+    }
+  }
+
+  [Fact]
   public async Task Config_contains_only_the_copilot_room_bridge_settings()
   {
     var directory = CreateTempDirectory();

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace GroupChAIt.Core.Connections;
 
@@ -108,6 +109,96 @@ public sealed class CopilotConnectionConfigWriter(string configDirectory)
   public void Delete(string profileId)
   {
     File.Delete(GetPath(profileId));
+  }
+
+  internal Task SyncManagedServersAsync(
+    IReadOnlyDictionary<string, StoredMcpServer> servers,
+    IEnumerable<string> knownIds,
+    CancellationToken cancellationToken = default)
+  {
+    if (!Directory.Exists(configDirectory))
+    {
+      return Task.CompletedTask;
+    }
+
+    return Task.WhenAll(
+      Directory.GetFiles(configDirectory, "*.json")
+        .Select(Path.GetFileNameWithoutExtension)
+        .Where(id => Guid.TryParseExact(id, "N", out _))
+        .Select(id => SyncManagedServersAsync(
+          id!,
+          servers,
+          knownIds,
+          cancellationToken)));
+  }
+
+  internal async Task SyncManagedServersAsync(
+    string profileId,
+    IReadOnlyDictionary<string, StoredMcpServer> servers,
+    IEnumerable<string> knownIds,
+    CancellationToken cancellationToken = default)
+  {
+    ValidateProfileId(profileId);
+    var path = GetPath(profileId);
+    if (!File.Exists(path))
+    {
+      return;
+    }
+
+    var root = JsonNode.Parse(await File.ReadAllTextAsync(path, cancellationToken))
+      ?.AsObject() ?? throw new InvalidDataException("MCP config is invalid.");
+    var mcpServers = root["mcpServers"] as JsonObject
+      ?? throw new InvalidDataException("MCP config is missing mcpServers.");
+    foreach (var id in knownIds)
+    {
+      mcpServers.Remove(id);
+    }
+
+    foreach (var server in servers.Values.Where(item =>
+      item.Enabled &&
+      item.AgentIds.Contains(profileId, StringComparer.Ordinal)))
+    {
+      var node = new JsonObject { ["type"] = server.Type };
+      if (server.Type == "local")
+      {
+        node["command"] = server.Command;
+        node["args"] = new JsonArray(server.Args.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+      }
+      else
+      {
+        node["url"] = server.Url;
+      }
+
+      if (server.Environment.Count > 0)
+      {
+        node["env"] = new JsonObject(
+          server.Environment.Select(pair =>
+            KeyValuePair.Create<string, JsonNode?>(pair.Key, JsonValue.Create(pair.Value))));
+      }
+
+      if (server.Headers.Count > 0)
+      {
+        node["headers"] = new JsonObject(
+          server.Headers.Select(pair =>
+            KeyValuePair.Create<string, JsonNode?>(pair.Key, JsonValue.Create(pair.Value))));
+      }
+
+      mcpServers[server.Id] = node;
+    }
+
+    var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+    try
+    {
+      await File.WriteAllTextAsync(
+        temp,
+        root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+        cancellationToken);
+      File.Move(temp, path, true);
+    }
+    finally
+    {
+      File.Delete(temp);
+    }
   }
 
   private static void ValidateProfileId(string profileId)
