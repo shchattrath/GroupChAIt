@@ -37,6 +37,11 @@ public interface IProfileRepository
     string? tempPrompt,
     CancellationToken cancellationToken = default);
 
+  Task<AgentProfile?> SetQuixoteFramingAsync(
+    string profileId,
+    AgentFraming framing,
+    CancellationToken cancellationToken = default);
+
   Task<ProfileProposal> CreateProposalAsync(
     string kind,
     string? targetProfileId,

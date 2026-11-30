@@ -87,7 +87,11 @@ public sealed class AcpSessionManager(
 
     var executable = copilotPath ?? ResolveCopilot() ??
       throw new AcpSessionException("The copilot CLI was not found on PATH.");
-    var session = new AcpSession(profileId, Path.GetFullPath(cwd));
+    var session = new AcpSession(
+      profileId,
+      Path.GetFullPath(cwd),
+      allowGroupChaitTool,
+      effectiveAllowAll);
     AcpSession? previous;
     lock (_gate)
     {
@@ -358,6 +362,31 @@ public sealed class AcpSessionManager(
 
     RaiseChanged(session);
     return BuildSnapshot(session);
+  }
+
+  public async Task<AcpSessionSnapshot> ClearContextAsync(
+    string profileId,
+    CancellationToken cancellationToken = default)
+  {
+    var session = Find(profileId) ??
+      throw new AcpSessionException("No ACP session is running for this profile.", AcpErrorKind.NotFound);
+    string cwd;
+    bool allowGroupChaitTool;
+    bool allowAllActions;
+    lock (session)
+    {
+      cwd = session.Cwd;
+      allowGroupChaitTool = session.AllowGroupChaitTool;
+      allowAllActions = session.AllowAllActions;
+    }
+
+    await StopAsync(profileId);
+    return await StartAsync(
+      profileId,
+      cwd,
+      allowGroupChaitTool,
+      cancellationToken,
+      allowAllActions);
   }
 
   public IReadOnlyList<AcpSessionSummary> ListSummaries()
@@ -965,10 +994,16 @@ public sealed class AcpSessionManager(
     AcpPendingPermission Info,
     TaskCompletionSource<string?> Completion);
 
-  private sealed class AcpSession(string profileId, string cwd)
+  private sealed class AcpSession(
+    string profileId,
+    string cwd,
+    bool allowGroupChaitTool,
+    bool allowAllActions)
   {
     public string ProfileId { get; } = profileId;
     public string Cwd { get; } = cwd;
+    public bool AllowGroupChaitTool { get; } = allowGroupChaitTool;
+    public bool AllowAllActions { get; } = allowAllActions;
     public string Status { get; set; } = "starting";
     public string? Error { get; set; }
     public string? SessionId { get; set; }

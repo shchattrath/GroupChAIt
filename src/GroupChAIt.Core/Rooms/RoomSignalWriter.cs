@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GroupChAIt.Core.Profiles;
 
 namespace GroupChAIt.Core.Rooms;
 
@@ -11,7 +12,8 @@ public sealed record RoomSignal(
   bool RoomPaused = false,
   IReadOnlyList<string>? PausedProfileIds = null,
   bool IsBroadcast = false,
-  IReadOnlyDictionary<string, long>? LastTargetedSeq = null);
+  IReadOnlyDictionary<string, long>? LastTargetedSeq = null,
+  AgentFraming? Framing = null);
 
 /// <summary>Writes the room signal file. All state is guarded by <c>_gate</c>; the file is the cross-process contract, so writes must stay inside the lock.</summary>
 public sealed class RoomSignalWriter(string signalDirectory)

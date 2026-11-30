@@ -48,7 +48,13 @@ const enc = encodeURIComponent;
 export const api = {
   state: () => call<AppState>("GET", "/api/state"),
   send: (body: string, targetProfileIds: string[], replyToEventId?: string, attachments?: RoomAttachmentInput[]) =>
-    call<{ eventId: string }>("POST", "/api/room/send", { body, targetProfileIds, replyToEventId, attachments }),
+    call<{ eventId: string }>("POST", "/api/room/send", {
+      body,
+      clientMessageId: crypto.randomUUID(),
+      targetProfileIds,
+      replyToEventId,
+      attachments,
+    }),
   searchMedia: (type: string, query: string, limit = 8) =>
     call<MediaSearchResult>("GET", `/api/media/search?type=${enc(type)}&q=${enc(query)}&limit=${limit}`),
   reactToEvent: (eventId: string, emoji: string) => call<unknown>("POST", "/api/room/react", { eventId, emoji }),

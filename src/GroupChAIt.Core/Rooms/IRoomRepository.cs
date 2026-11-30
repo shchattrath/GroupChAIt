@@ -35,6 +35,11 @@ public interface IRoomRepository
     int limit,
     CancellationToken cancellationToken = default);
 
+  Task<RoomDeliveryState?> GetDeliveryAsync(
+    string deliveryId,
+    string profileId,
+    CancellationToken cancellationToken = default);
+
   Task<RoomNote> SetNoteAsync(
     string key,
     string content,

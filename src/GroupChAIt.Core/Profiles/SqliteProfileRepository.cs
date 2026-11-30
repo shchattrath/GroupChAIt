@@ -118,6 +118,25 @@ public sealed partial class SqliteProfileRepository(string databasePath)
         cancellationToken);
     }
 
+    if (!columns.Contains("quixote_system_prompt"))
+    {
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE profiles ADD COLUMN quixote_system_prompt TEXT NULL;",
+        cancellationToken);
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE profiles ADD COLUMN quixote_role TEXT NULL;",
+        cancellationToken);
+      await ExecuteAsync(
+        connection,
+        transaction,
+        "ALTER TABLE profiles ADD COLUMN quixote_instructions TEXT NULL;",
+        cancellationToken);
+    }
+
     await ExecuteAsync(
       connection,
       transaction,
@@ -185,7 +204,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions
+             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions,
+             quixote_system_prompt, quixote_role, quixote_instructions
       FROM profiles
       WHERE deleted_at IS NULL
       ORDER BY display_name COLLATE NOCASE;
@@ -361,7 +381,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions
+             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions,
+             quixote_system_prompt, quixote_role, quixote_instructions
       FROM profiles
       WHERE token_hash = $tokenHash AND deleted_at IS NULL
       LIMIT 1;
@@ -411,6 +432,46 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       "UPDATE profiles SET temp_prompt = $tempPrompt WHERE id = $id AND deleted_at IS NULL;";
     Add(command, "$id", profileId);
     Add(command, "$tempPrompt", trimmed);
+    return await command.ExecuteNonQueryAsync(cancellationToken) == 0
+      ? null
+      : await ReadAsync(connection, profileId, cancellationToken);
+  }
+
+  public async Task<AgentProfile?> SetQuixoteFramingAsync(
+    string profileId,
+    AgentFraming framing,
+    CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(framing);
+    var systemPrompt = framing.SystemPrompt?.Trim();
+    var role = string.IsNullOrWhiteSpace(framing.Role) ? null : framing.Role.Trim();
+    var instructions = string.IsNullOrWhiteSpace(framing.Instructions) ? null : framing.Instructions.Trim();
+    if (string.IsNullOrWhiteSpace(systemPrompt) || systemPrompt.Length > MaxPromptLength)
+    {
+      throw new ProfileValidationException(
+        "Quixote system prompt must contain between 1 and 16384 characters.");
+    }
+
+    if (role?.Length > 256 || instructions?.Length > MaxPromptLength)
+    {
+      throw new ProfileValidationException(
+        "Quixote framing role or instructions exceed their limits.");
+    }
+
+    await using var connection = await OpenAsync(cancellationToken);
+    await using var command = connection.CreateCommand();
+    command.CommandText =
+      """
+      UPDATE profiles
+      SET quixote_system_prompt = $systemPrompt,
+          quixote_role = $role,
+          quixote_instructions = $instructions
+      WHERE id = $id AND deleted_at IS NULL;
+      """;
+    Add(command, "$id", profileId);
+    Add(command, "$systemPrompt", systemPrompt);
+    Add(command, "$role", role);
+    Add(command, "$instructions", instructions);
     return await command.ExecuteNonQueryAsync(cancellationToken) == 0
       ? null
       : await ReadAsync(connection, profileId, cancellationToken);
@@ -699,7 +760,13 @@ public sealed partial class SqliteProfileRepository(string databasePath)
       DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture),
       reader.GetString(6),
       reader.IsDBNull(7) ? null : reader.GetString(7),
-      reader.GetInt64(8) != 0);
+      reader.GetInt64(8) != 0,
+      reader.IsDBNull(9)
+        ? null
+        : new AgentFraming(
+          reader.GetString(9),
+          reader.IsDBNull(10) ? null : reader.GetString(10),
+          reader.IsDBNull(11) ? null : reader.GetString(11)));
   }
 
   private static async Task<AgentProfile?> ReadAsync(
@@ -711,7 +778,8 @@ public sealed partial class SqliteProfileRepository(string databasePath)
     command.CommandText =
       """
       SELECT id, display_name, accent, personality_prompt,
-             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions
+             prompt_updated_at, created_at, role, temp_prompt, allow_all_actions,
+             quixote_system_prompt, quixote_role, quixote_instructions
       FROM profiles
       WHERE id = $id AND deleted_at IS NULL;
       """;

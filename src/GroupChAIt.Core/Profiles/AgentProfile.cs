@@ -15,11 +15,35 @@ public sealed record AgentProfile(
   DateTimeOffset CreatedAt,
   string Role = ProfileRoles.Worker,
   string? TempPrompt = null,
-  bool AllowAllActions = false)
+  bool AllowAllActions = false,
+  AgentFraming? QuixoteFraming = null)
 {
   public string EffectivePrompt =>
-    string.IsNullOrWhiteSpace(TempPrompt) ? PersonalityPrompt : TempPrompt;
+    FormatFraming(string.IsNullOrWhiteSpace(TempPrompt) ? PersonalityPrompt : TempPrompt);
+
+  private string FormatFraming(string basePrompt)
+  {
+    if (QuixoteFraming is null)
+    {
+      return basePrompt;
+    }
+
+    return string.Join(
+      "\n\n",
+      new[]
+      {
+        QuixoteFraming.SystemPrompt,
+        string.IsNullOrWhiteSpace(QuixoteFraming.Role) ? null : $"Role: {QuixoteFraming.Role}",
+        QuixoteFraming.Instructions,
+        basePrompt
+      }.Where(part => !string.IsNullOrWhiteSpace(part)));
+  }
 }
+
+public sealed record AgentFraming(
+  string SystemPrompt,
+  string? Role = null,
+  string? Instructions = null);
 
 public sealed record ProfileProposal(
   string Id,
