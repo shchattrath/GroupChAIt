@@ -5,6 +5,8 @@ import type {
   ConfigInspect,
   GitSummary,
   MediaSearchResult,
+  McpServer,
+  McpServerInput,
   Profile,
   ProfileInput,
   ProfileProposal,
@@ -76,6 +78,11 @@ export const api = {
   saveSettings: (maxActiveWorkers: number) => call<{ maxActiveWorkers: number }>("POST", "/api/settings", { maxActiveWorkers }),
   regenerate: (id: string) => call<{ profile: Profile; connection: Connection }>("POST", `/api/profiles/${enc(id)}/regenerate`),
   config: (id: string) => call<ConfigInspect>("GET", `/api/profiles/${enc(id)}/config`),
+  mcpServers: () => call<McpServer[]>("GET", "/api/mcp/servers"),
+  saveMcpServer: (id: string, input: McpServerInput) =>
+    call<McpServer>("PUT", `/api/mcp/servers/${enc(id)}`, input),
+  deleteMcpServer: (id: string) =>
+    call<{ deleted: boolean }>("DELETE", `/api/mcp/servers/${enc(id)}`),
   getAcpSession: (profileId: string) => call<AcpSessionSnapshot>("GET", `/api/acp/${enc(profileId)}`),
   startAcpSession: (profileId: string, cwd: string, allowGroupChaitTool: boolean, allowAllActions?: boolean) =>
     call<AcpSessionSnapshot>("POST", `/api/acp/${enc(profileId)}/start`, { cwd, allowGroupChaitTool, allowAllActions }),

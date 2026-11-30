@@ -101,6 +101,9 @@ internal sealed class LocalAppHost : IAsyncDisposable
       CancellationToken.None);
 
     var configWriter = new CopilotConnectionConfigWriter(GroupChAItPaths.ConfigDirectory);
+    var mcpServers = new McpServerManager(
+      Path.Combine(GroupChAItPaths.DataDirectory, "mcp-servers.json"),
+      configWriter);
     if (seededLead is not null)
     {
       await configWriter.WriteAsync(
@@ -108,6 +111,10 @@ internal sealed class LocalAppHost : IAsyncDisposable
         GroupChAItPaths.McpBridgePath,
         seededLead.RawToken,
         cancellationToken).ConfigureAwait(false);
+    }
+    foreach (var profile in await _profiles.ListAsync(cancellationToken).ConfigureAwait(false))
+    {
+      await mcpServers.SyncProfileAsync(profile.Id, cancellationToken).ConfigureAwait(false);
     }
     _acp = new AcpSessionManager(_profiles, configWriter);
     _wake = new RoomWakeCoordinator(_signals, Connections, _acp);
@@ -124,7 +131,8 @@ internal sealed class LocalAppHost : IAsyncDisposable
       GroupChAItPaths.DatabasePath,
       CopilotDoorbellExtensionInstaller.GetExtensionPath(),
       Acp: _acp,
-      MediaSearch: mediaSearch));
+      MediaSearch: mediaSearch,
+      McpServers: mcpServers));
     _webServer.Start();
     WebUiUrl = _webServer.BaseUrl;
     IsReady = true;

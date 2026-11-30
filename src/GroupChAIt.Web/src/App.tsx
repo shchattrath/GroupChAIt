@@ -4,15 +4,17 @@ import { AgentChatView, uiState } from "./components/AgentChatView";
 import { AgentsView } from "./components/AgentsView";
 import { Avatar } from "./components/Avatars";
 import { HealthView } from "./components/HealthView";
+import { McpView } from "./components/McpView";
 import { RoomView } from "./components/RoomView";
 import { Crown, leadFirst, useAppState, useToast } from "./components/common";
 import { ProfileProposalCard } from "./components/ProfileProposalCard";
 import { ArtifactWindow, type WindowPayload } from "./components/windows/ArtifactWindow";
 
-type Tab = "room" | "agents" | "health";
+type Tab = "room" | "agents" | "mcp" | "health";
 const TABS: { id: Tab; label: string }[] = [
   { id: "room", label: "Room" },
   { id: "agents", label: "Agents" },
+  { id: "mcp", label: "MCP" },
   { id: "health", label: "Health" },
 ];
 
@@ -114,6 +116,8 @@ export function App() {
 <RoomView ui={roomUi} onUi={patchRoom} state={state} onOpenWindow={setActiveWindow} refresh={refresh} toast={show} />
         ) : tab === "agents" ? (
           <AgentsView state={state} refresh={refresh} toast={show} />
+        ) : tab === "mcp" ? (
+          <McpView state={state} toast={show} />
         ) : (
           <HealthView state={state} refresh={refresh} toast={show} />
         )}

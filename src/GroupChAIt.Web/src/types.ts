@@ -15,6 +15,35 @@ export interface Profile {
   allowAllActions?: boolean;
 }
 
+export interface McpServer {
+  id: string;
+  name: string;
+  description: string;
+  logoUrl: string | null;
+  type: "local" | "http";
+  enabled: boolean;
+  agentIds: string[];
+  command: string | null;
+  url: string | null;
+  argumentCount: number;
+  environmentVariableNames: string[];
+  headerNames: string[];
+}
+
+export interface McpServerInput {
+  name: string;
+  description: string;
+  logoUrl?: string | null;
+  type: "local" | "http";
+  enabled: boolean;
+  agentIds: string[];
+  command?: string | null;
+  url?: string | null;
+  args?: string[];
+  environment?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+
 export interface ProfileProposal {
   id: string;
   kind: "create" | "edit";

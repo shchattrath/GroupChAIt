@@ -29,7 +29,8 @@ public sealed record LocalWebApiOptions(
   string? HostError = null,
   Func<string, Task>? OpenFolder = null,
   AcpSessionManager? Acp = null,
-  MediaSearchRegistry? MediaSearch = null);
+  MediaSearchRegistry? MediaSearch = null,
+  McpServerManager? McpServers = null);
 
 // Loopback-only HTTP + SSE API and static file host for the WebView2 UI.
 public sealed class LocalWebApiServer : IAsyncDisposable
@@ -261,6 +262,68 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         await StreamAsync(request, response, ct);
         return;
 
+      case ["mcp", "servers"] when method == "GET":
+        if (_options.McpServers is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "MCP management is not enabled." });
+          return;
+        }
+
+        await WriteJsonAsync(response, 200, await _options.McpServers.ListAsync(ct));
+        return;
+
+      case ["mcp", "servers", var id] when method == "PUT":
+      {
+        if (_options.McpServers is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "MCP management is not enabled." });
+          return;
+        }
+
+        var body = await ReadBodyAsync<McpServerInputBody>(request, ct);
+        var profiles = (await _options.Profiles.ListAsync(ct)).Select(profile => profile.Id)
+          .ToHashSet(StringComparer.Ordinal);
+        if (body.AgentIds?.Any(agentId => !profiles.Contains(agentId)) == true)
+        {
+          await WriteJsonAsync(response, 400, new { error = "One or more agent IDs are unknown." });
+          return;
+        }
+
+        var saved = await _options.McpServers.UpsertAsync(
+          new McpServerInput(
+            id,
+            body.Name ?? "",
+            body.Description ?? "",
+            body.LogoUrl,
+            body.Type ?? "",
+            body.Enabled,
+            body.AgentIds,
+            body.Command,
+            body.Url,
+            body.Args,
+            body.Environment,
+            body.Headers),
+          ct);
+        await WriteJsonAsync(response, 200, saved);
+        return;
+      }
+
+      case ["mcp", "servers", var id] when method == "DELETE":
+      {
+        if (_options.McpServers is null)
+        {
+          await WriteJsonAsync(response, 404, new { error = "MCP management is not enabled." });
+          return;
+        }
+
+        var deleted = await _options.McpServers.DeleteAsync(id, ct);
+        await WriteJsonAsync(
+          response,
+          deleted ? 200 : 404,
+          deleted ? new { deleted = true } : new { error = "MCP server not found." });
+        return;
+      }
+
       case ["room", "pause"] when method == "GET":
         await WriteJsonAsync(
           response,
@@ -283,6 +346,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
             _options.BridgePath,
             created.RawToken,
             ct);
+          if (_options.McpServers is not null)
+          {
+            await _options.McpServers.SyncProfileAsync(created.Profile.Id, ct);
+          }
         }
         catch
         {
@@ -405,6 +472,10 @@ public sealed class LocalWebApiServer : IAsyncDisposable
         }
 
         await _options.ConfigWriter.WriteAsync(id, _options.BridgePath, token, ct);
+        if (_options.McpServers is not null)
+        {
+          await _options.McpServers.SyncProfileAsync(id, ct);
+        }
         _options.RoomChanged.Pulse();
         await WriteJsonAsync(response, 200, ProfileWithConnection(profile));
         return;
@@ -1601,6 +1672,21 @@ public sealed class LocalWebApiServer : IAsyncDisposable
     public string? ReplyToEventId { get; set; }
     public List<RoomAttachmentInput>? Attachments { get; set; }
     public FramingBody? Framing { get; set; }
+  }
+
+  private sealed class McpServerInputBody
+  {
+    public string? Name { get; set; }
+    public string? Description { get; set; }
+    public string? LogoUrl { get; set; }
+    public string? Type { get; set; }
+    public bool Enabled { get; set; }
+    public List<string>? AgentIds { get; set; }
+    public string? Command { get; set; }
+    public string? Url { get; set; }
+    public List<string>? Args { get; set; }
+    public Dictionary<string, string>? Environment { get; set; }
+    public Dictionary<string, string>? Headers { get; set; }
   }
 
   private sealed class FramingBody
